@@ -394,6 +394,13 @@ export function createSession() {
   return apiFetch<SessionListItem>("/api/sessions", { method: "POST" });
 }
 
+export function forkSession(uuid: string, messageId: string) {
+  return apiFetch<ChatSessionDetail>(`/api/sessions/${uuid}/fork`, {
+    method: "POST",
+    body: JSON.stringify({ messageId }),
+  });
+}
+
 export function getCurrentModel() {
   return apiFetch<ModelInfo>("/api/models/current");
 }

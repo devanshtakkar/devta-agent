@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRightIcon,
   CpuIcon,
+  GitForkIcon,
   HeartIcon,
   RotateCcwIcon,
   SendHorizontalIcon,
@@ -21,6 +22,7 @@ import {
   connectionsKeys,
   createSession,
   fileToDataUrl,
+  forkSession,
   getModelSettings,
   getSession,
   listConnections,
@@ -278,6 +280,15 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     },
   });
 
+  const forkMutation = useMutation({
+    mutationFn: ({ uuid, messageId }: { uuid: string; messageId: string }) =>
+      forkSession(uuid, messageId),
+    onSuccess: (fork) => {
+      queryClient.setQueryData(sessionsKeys.detail(fork.uuid), fork);
+      void queryClient.invalidateQueries({ queryKey: sessionsKeys.list });
+    },
+  });
+
   function pickModel(model: string) {
     setModelOverride(model);
     if (sessionId) modelMutation.mutate({ uuid: sessionId, model });
@@ -331,7 +342,7 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
 
   const busy = status === "submitted" || status === "streaming";
   const isFirstMessage = messages.length === 0;
-  const composerBusy = busy || creating || preparingImages;
+  const composerBusy = busy || creating || preparingImages || forkMutation.isPending;
   const hasSendableDraft = Boolean(situation.trim() || images.length || (approachActive && !isFirstMessage));
 
   // Offer a retry on the last turn when the generation failed or the user
@@ -436,19 +447,31 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
   }
 
   function retry() {
-    if (busy) return;
+    if (busy || forkMutation.isPending) return;
     setStopped(false);
     void regenerate(selectedModel ? { body: { model: selectedModel } } : undefined);
   }
 
   function branchFromStarter(starter: Starter) {
-    if (busy || creating || !sessionId) return;
+    if (busy || creating || forkMutation.isPending || !sessionId) return;
     void sendMessage(
       {
         text: `I'm about to open with: “${starter.openerLine}”. Brainstorm how this conversation could branch out — give me a couple of scenarios so I'm prepared for however she reacts.`,
         metadata: chatTimestamp(),
       },
       requestOptions("branches"),
+    );
+  }
+
+  function forkFromAnswer(messageId: string) {
+    if (!sessionId || busy || forkMutation.isPending) return;
+    forkMutation.mutate(
+      { uuid: sessionId, messageId },
+      {
+        onSuccess: (fork) => {
+          void navigate({ to: "/s/$sessionId", params: { sessionId: fork.uuid } });
+        },
+      },
     );
   }
 
@@ -502,48 +525,79 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                 </Empty>
               )}
 
-              {messages.map((m, i) => (
-                <MessageScrollerItem
-                  key={m.id}
-                  messageId={m.id}
-                  scrollAnchor={m.role === "user" || i === 0}
-                >
-                  <MessageGroup className="gap-3">
-                    <Message align={m.role === "user" ? "end" : "start"}>
-                      <MessageContent>
-                        {m.role === "user" ? (
-                          <UserParts message={m} />
-                        ) : (
-                          <AssistantParts
-                            message={m}
-                            onBranch={branchFromStarter}
-                            sessionId={sessionId}
-                          />
-                        )}
-                      </MessageContent>
-                    </Message>
-                    {m.id === last?.id && canRetry && (
-                      <div
-                        className={cn(
-                          "flex px-1",
-                          m.role === "user" ? "justify-end" : "justify-start",
-                        )}
-                      >
-                        <Button
-                          type="button"
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label="Retry response"
-                          title="Retry"
-                          onClick={retry}
+              {messages.map((m, i) => {
+                const canFork = sessionId !== null && m.role === "assistant" && m.parts.length > 0;
+                const showRetry = m.id === last?.id && canRetry;
+                const selectedForFork = forkMutation.variables?.messageId === m.id;
+                const isForking = selectedForFork && forkMutation.isPending;
+                return (
+                  <MessageScrollerItem
+                    key={m.id}
+                    messageId={m.id}
+                    scrollAnchor={m.role === "user" || i === 0}
+                  >
+                    <MessageGroup className="gap-3">
+                      <Message align={m.role === "user" ? "end" : "start"}>
+                        <MessageContent>
+                          {m.role === "user" ? (
+                            <UserParts message={m} />
+                          ) : (
+                            <AssistantParts
+                              message={m}
+                              onBranch={branchFromStarter}
+                              sessionId={sessionId}
+                            />
+                          )}
+                        </MessageContent>
+                      </Message>
+                      {(canFork || showRetry) && (
+                        <div
+                          className={cn(
+                            "flex items-center gap-1 px-1",
+                            m.role === "user" ? "justify-end" : "justify-start",
+                          )}
                         >
-                          <RotateCcwIcon />
-                        </Button>
-                      </div>
-                    )}
-                  </MessageGroup>
-                </MessageScrollerItem>
-              ))}
+                          {canFork && (
+                            <Button
+                              type="button"
+                              size="lg"
+                              variant="ghost"
+                              disabled={busy || forkMutation.isPending}
+                              onClick={() => forkFromAnswer(m.id)}
+                            >
+                              {isForking ? (
+                                <Spinner data-icon="inline-start" />
+                              ) : (
+                                <GitForkIcon data-icon="inline-start" />
+                              )}
+                              {isForking ? "Forking…" : "Fork chat"}
+                            </Button>
+                          )}
+                          {showRetry && (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label="Retry response"
+                              title="Retry"
+                              disabled={forkMutation.isPending}
+                              onClick={retry}
+                            >
+                              <RotateCcwIcon />
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {selectedForFork && forkMutation.isError && (
+                        <Alert variant="destructive">
+                          <TriangleAlertIcon />
+                          <AlertDescription>Couldn't fork this chat. Try again.</AlertDescription>
+                        </Alert>
+                      )}
+                    </MessageGroup>
+                  </MessageScrollerItem>
+                );
+              })}
 
               {showWorking && (
                 <MessageScrollerItem messageId="working">

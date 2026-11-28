@@ -1,5 +1,5 @@
-import { Router, type Request, type Response } from "express";
-import { randomUUID } from "node:crypto";
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { createHash, randomUUID } from "node:crypto";
 import {
   convertToModelMessages,
   generateObject,
@@ -65,6 +65,8 @@ const chatBodySchema = z.object({
   model: modelIdSchema.optional(),
   clientTime: messageTimeSchema.optional().catch(undefined),
 });
+
+const forkBodySchema = z.object({ messageId: z.string().trim().min(1) });
 
 const titleSchema = z.object({
   title: z.string().describe("Short chat title, 5 words max, no quotes or emoji."),
@@ -149,6 +151,16 @@ interface TokenUsage {
   totalTokens?: number;
 }
 
+interface SessionSnapshot {
+  uuid: string;
+  title: string;
+  model?: string | null;
+  messages: StoredMessage[];
+  createdAt: Date;
+  updatedAt: Date;
+  usage?: TokenUsage | null;
+}
+
 function getUserId(req: Request): string {
   const user = (req as Request & { user?: { id?: unknown; _id?: unknown } }).user;
   const id = user?.id ?? user?._id;
@@ -161,12 +173,23 @@ function iso(d: Date | string): string {
 
 /** Stored/streamed messages need a stable, non-empty id. */
 function normalizeMessages(messages: StoredMessage[]): StoredMessage[] {
+  const ids = messages.map((message) => (message.id ?? "").trim());
+  const reserved = new Set(ids);
   const seen = new Set<string>();
-  return messages.map((m) => {
-    const id = (m.id ?? "").trim();
-    const next = id && !seen.has(id) ? id : `m-${randomUUID()}`;
-    seen.add(next);
-    return { ...m, id: next };
+  return messages.map((message, index) => {
+    let id = ids[index];
+    if (!id || seen.has(id)) {
+      // Older responses can lack an ID. The chat view and fork request must
+      // resolve the same ID without rewriting the source transcript.
+      const hash = createHash("sha256")
+        .update(JSON.stringify([index, message.role, message.parts, message.metadata]))
+        .digest("hex");
+      id = `legacy-${hash}`;
+      while (reserved.has(id)) id += "-";
+      reserved.add(id);
+    }
+    seen.add(id);
+    return { ...message, id };
   });
 }
 
@@ -253,6 +276,26 @@ function toListItem(doc: {
     createdAt: iso(doc.createdAt),
     messageCount: messages.length,
     preview: lastUser ? messageText(lastUser).slice(0, 80) : "",
+  };
+}
+
+function toSessionDetail(doc: SessionSnapshot) {
+  return {
+    uuid: doc.uuid,
+    title: doc.title,
+    model: doc.model ?? null,
+    createdAt: iso(doc.createdAt),
+    updatedAt: iso(doc.updatedAt),
+    messages: normalizeMessages(doc.messages ?? []),
+    usage: doc.usage
+      ? {
+          model: doc.usage.model ?? "",
+          contextLength: doc.usage.contextLength ?? 0,
+          inputTokens: doc.usage.inputTokens ?? 0,
+          outputTokens: doc.usage.outputTokens ?? 0,
+          totalTokens: doc.usage.totalTokens ?? 0,
+        }
+      : null,
   };
 }
 
@@ -381,33 +424,42 @@ router.get("/:uuid", requireAuth, async (req: Request, res: Response) => {
   const doc = await ChatSession.findOne({
     uuid: parsed.data.uuid,
     userId: getUserId(req),
-  }).lean<{
-    uuid: string;
-    title: string;
-    model?: string | null;
-    messages: StoredMessage[];
-    createdAt: Date;
-    updatedAt: Date;
-    usage?: TokenUsage | null;
-  } | null>();
+  }).lean<SessionSnapshot | null>();
   if (!doc) return res.status(404).json({ error: "Session not found" });
-  return res.json({
-    uuid: doc.uuid,
-    title: doc.title,
-    model: doc.model ?? null,
-    createdAt: iso(doc.createdAt),
-    updatedAt: iso(doc.updatedAt),
-    messages: normalizeMessages(doc.messages ?? []),
-    usage: doc.usage
-      ? {
-          model: doc.usage.model ?? "",
-          contextLength: doc.usage.contextLength ?? 0,
-          inputTokens: doc.usage.inputTokens ?? 0,
-          outputTokens: doc.usage.outputTokens ?? 0,
-          totalTokens: doc.usage.totalTokens ?? 0,
-        }
-      : null,
-  });
+  return res.json(toSessionDetail(doc));
+});
+
+router.post("/:uuid/fork", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  const parsedParam = uuidParamSchema.safeParse(req.params);
+  if (!parsedParam.success) return res.status(400).json({ error: "Invalid session id" });
+  const parsedBody = forkBodySchema.safeParse(req.body);
+  if (!parsedBody.success) return res.status(400).json({ error: "Invalid message id" });
+
+  try {
+    const userId = getUserId(req);
+    const source = await ChatSession.findOne({
+      uuid: parsedParam.data.uuid,
+      userId,
+    }).lean<SessionSnapshot | null>();
+    if (!source) return res.status(404).json({ error: "Session not found" });
+
+    const messages = normalizeMessages(source.messages ?? []);
+    const answerIndex = messages.findIndex(
+      (message) => message.id === parsedBody.data.messageId && message.role === "assistant",
+    );
+    if (answerIndex === -1) return res.status(404).json({ error: "Agent answer not found" });
+
+    const fork = await ChatSession.create({
+      uuid: randomUUID(),
+      userId,
+      title: `Fork: ${source.title}`.slice(0, 80).trimEnd(),
+      model: source.model,
+      messages: messages.slice(0, answerIndex + 1),
+    });
+    return res.status(201).json(toSessionDetail(fork.toObject()));
+  } catch (err) {
+    return next(err);
+  }
 });
 
 router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
@@ -537,6 +589,7 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
 
     result.pipeUIMessageStreamToResponse(res, {
       originalMessages: incoming,
+      generateMessageId: randomUUID,
       sendReasoning: true,
       // Attribute the streamed response to the model that generated it, so the
       // UI can label the message (and reloads keep the label).
