@@ -6,14 +6,27 @@ export { ApiError };
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:3001";
 
-/** Metadata the API attaches to chat messages. */
+/** Metadata carried by chat messages. */
 export interface ChatMessageMetadata {
   model?: string;
-  /** Server-recorded time this user update was received. */
+  /** Send time as a UTC instant; older messages may use server receipt time. */
   sentAt?: string;
+  /** Browser time zone at send time. */
+  timeZone?: string;
 }
 
 export type ChatMessage = UIMessage<ChatMessageMetadata>;
+
+export function getBrowserTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+export function chatTimestamp() {
+  return {
+    sentAt: new Date().toISOString(),
+    timeZone: getBrowserTimeZone(),
+  };
+}
 
 /** Model that generated an assistant message, when the API reported one. */
 export function messageModel(message: ChatMessage): string | undefined {
@@ -316,7 +329,14 @@ export function chatTransport(uuid: string) {
     credentials: "include",
     fetch: fetchChat,
     prepareSendMessagesRequest: ({ body, id, messages, trigger, messageId }) => ({
-      body: { ...body, id, messages: capChatImages(messages), trigger, messageId },
+      body: {
+        ...body,
+        id,
+        messages: capChatImages(messages),
+        trigger,
+        messageId,
+        clientTime: chatTimestamp(),
+      },
     }),
   });
 }
