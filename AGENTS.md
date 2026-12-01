@@ -57,3 +57,9 @@ engaged → married (terminal: failed / ghosted).
    `pnpm --filter d-frontend build` and wait for it to finish before running
    `pnpm --filter d-backend build`. Avoid plain `pnpm -r build` on this machine because it
    can build both packages concurrently.
+5. On the dedicated dev server `u1VS2IxHrOEEIrLoeXOI`, agents may provision a
+   separate database for each worktree on the existing local `mongod` service
+   using the root-only MongoDB admin configuration. Follow
+   [the provisioning guide](docs/agent-worktrees.md#mongodb-on-u1vs2ixhroeirloexoi).
+   Do not copy `.env` or database credentials from the main checkout, and do not
+   start a second MongoDB instance.

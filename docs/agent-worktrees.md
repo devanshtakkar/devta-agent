@@ -13,25 +13,15 @@ isolated from other agents and the main checkout.
    pnpm install
    ```
 
-2. Create local environment files for this worktree. `.env` is gitignored; do
-   not commit it. If the main checkout has working local environment files,
-   copy them into this worktree, then adjust ports and URLs for this worktree:
-
-   ```sh
-   cp /path/to/main-checkout/packages/backend/.env packages/backend/.env
-   cp /path/to/main-checkout/packages/frontend/.env packages/frontend/.env
-   ```
-
-   If the main checkout does not have those files, copy the examples instead:
-
-   ```sh
-   cp packages/backend/.env.example packages/backend/.env
-   cp packages/frontend/.env.example packages/frontend/.env
-   ```
-
-   Fill in valid local credentials/secrets only from an approved source. Never
-   print, paste into agent output, or commit secrets. Do not copy `.env` from a
-   worktree belonging to another agent unless explicitly authorized.
+2. Set up this worktree's gitignored `packages/backend/.env` and
+   `packages/frontend/.env`. Use the `.env.example` files as references for
+   variable names. Do not copy `.env` or database credentials from the main
+   checkout or another worktree. Reuse valid local settings already in this
+   worktree. On `u1VS2IxHrOEEIrLoeXOI`, [provision a worktree database](#mongodb-on-u1vs2ixhroeirloexoi)
+   on the existing MongoDB service. On other hosts, obtain a development
+   `MONGODB_URI` from an approved source. Generate a fresh `BETTER_AUTH_SECRET`
+   for a new backend environment and use an approved OpenRouter API key for
+   AI requests. Never print, paste into agent output, or commit secrets.
 
 3. Choose an unused backend port (the default is `5000`) and keep the backend
    settings in sync. Set `PORT` in `packages/backend/.env`, and set
@@ -86,6 +76,34 @@ isolated from other agents and the main checkout.
    credentials do not work, ask the user for updated credentials; do not guess
    or create an account.
 
+## MongoDB on u1VS2IxHrOEEIrLoeXOI
+
+This is a dedicated development server. Agents running as OS root may
+provision a development database on the existing `mongod` system service
+(port `27017`). Confirm the hostname and check `systemctl is-active mongod`.
+If the service is stopped, start the installed service; do not run a separate
+`mongod` instance or change its authentication or bind address.
+
+1. Use the root-only admin URI in `/root/.config/mongodb/mongodb_admin.uri`.
+   Read it inside the provisioning process and confirm it targets the local
+   service. Keep it out of command-line arguments, logs, and `.env` files.
+2. Choose a database name unique to this worktree, such as
+   `devta_<worktree_slug>` with a unique suffix if needed. If this worktree
+   already has a working URI for its own database, reuse it. Otherwise create
+   an application user in the new database with a generated password and
+   `readWrite` on that database only. Do not overwrite another checkout's
+   database or user. MongoDB materializes the database on the first write.
+3. Store the application user's URI as `MONGODB_URI` in this worktree's
+   `packages/backend/.env` with file mode `0600`. The local Unix socket is
+   `/tmp/mongodb-27017.sock`; its URI form is
+   `mongodb://<user>:<password>@%2Ftmp%2Fmongodb-27017.sock/<database>?authSource=<database>`.
+   Escape the credential components if needed. Verify authenticated access
+   with the app credentials (a `ping` alone does not verify access) and let
+   the backend seed its defaults on startup.
+
+This provisions a MongoDB user, separate from the Devta login in
+`AGENTS.local.md`.
+
 ## Host-network access and safety
 
 Binding to `0.0.0.0` makes the dev servers reachable on the machine's network
@@ -93,8 +111,9 @@ interfaces, not just from localhost. This is needed when developing on a
 remote/BBS server and testing from another device. Use the server's LAN IP and
 the printed port from that device. Ensure the server firewall allows only the
 access you need; do not expose development servers or
-credential-bearing endpoints publicly without authorization. `allowedHosts` in
-the Vite config must also permit the hostname used to access the frontend.
+credential-bearing endpoints publicly without authorization. Do not use the
+main checkout's Cloudflare tunnel for a worktree. If accessing Vite through an
+approved private hostname, the Vite config's `allowedHosts` must permit it.
 
 ## Worktree hygiene
 
@@ -105,4 +124,4 @@ the Vite config must also permit the hostname used to access the frontend.
 - Stop the dev processes when finished. When reporting test results, include
   the actual frontend/backend ports and any setup limitations, but never include
   secret values.
-- For detailed environment setup notes, see [env-setup.md](env-setup.md).
+- For Windows environment setup notes, see [env-setup.md](env-setup.md).
