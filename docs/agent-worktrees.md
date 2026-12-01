@@ -107,14 +107,18 @@ This provisions a MongoDB user, separate from the Devta login in
 
 ## Host-network access and safety
 
-Binding to `0.0.0.0` makes the dev servers reachable on the machine's network
-interfaces, not just from localhost. This is needed when developing on a
-remote/BBS server and testing from another device. Use the server's LAN IP and
-the printed port from that device. Ensure the server firewall allows only the
-access you need; do not expose development servers or
-credential-bearing endpoints publicly without authorization. Do not use the
-main checkout's Cloudflare tunnel for a worktree. If accessing Vite through an
-approved private hostname, the Vite config's `allowedHosts` must permit it.
+On the Linux development machine `u1VS2IxHrOEEIrLoeXOI` (verify with
+`hostname`), run **both** the Vite frontend and the Express backend bound to
+`0.0.0.0`. From the worktree root, start the frontend with `pnpm dev:frontend`
+and the backend with `pnpm dev:backend` in separate terminals. Both commands
+already bind to `0.0.0.0` in this repo.
+
+`0.0.0.0` is the listen address. Use the server's LAN IP and actual ports in
+app URLs. Listener binding and firewall access are separate: allow the access
+needed for testing, and get authorization before exposing development servers
+or credential-bearing endpoints publicly. Do not use the main checkout's
+Cloudflare tunnel for a worktree. If accessing Vite through an approved private
+hostname, the Vite config's `allowedHosts` must permit it.
 
 ## Worktree hygiene
 
