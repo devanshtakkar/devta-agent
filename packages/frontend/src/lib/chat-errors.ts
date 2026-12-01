@@ -33,20 +33,16 @@ export function chatErrorMessage(
 
   if (!(error instanceof ApiError)) return `${failure} ${retry}`;
 
-  const { status, body } = error;
+  const { status } = error;
   switch (status) {
-    case 400: {
-      const detail = typeof body === "object" && body !== null && "error" in body ? body.error : null;
+    case 400:
       if (action === "send") {
-        const full = typeof detail === "string" && /^Session is full \((\d+) messages max\)$/.exec(detail);
-        if (full) return `This chat reached its ${full[1]}-message limit. Start a new chat to continue.`;
         return hasImages
           ? "The server couldn’t accept this message. Try removing or reattaching its images before sending again."
           : "The server couldn’t accept this message. Try editing it before sending again.";
       }
       if (action === "open") return "This chat link is invalid. Open a chat from your history or start a new one.";
       break;
-    }
     case 401:
       return `${failure} Reload the app and sign in again.`;
     case 403:

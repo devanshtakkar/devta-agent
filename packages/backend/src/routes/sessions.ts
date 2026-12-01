@@ -70,8 +70,6 @@ const titleSchema = z.object({
   title: z.string().describe("Short chat title, 5 words max, no quotes or emoji."),
 });
 
-const MAX_MESSAGES = 100;
-
 /** Decoded-size ceiling for a single attached image (1 MB), mirrored client-side. */
 const MAX_IMAGE_BYTES = 1_000_000;
 /** Total decoded image bytes kept per session (stays under Mongo's 16 MB doc cap). */
@@ -475,10 +473,6 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     userId: getUserId(req),
   });
   if (!session) return res.status(404).json({ error: "Session not found" });
-  if (parsedBody.data.messages.length > MAX_MESSAGES) {
-    return res.status(400).json({ error: `Session is full (${MAX_MESSAGES} messages max)` });
-  }
-
   const timedMessages = timestampUserMessages(
     normalizeMessages(parsedBody.data.messages),
     (session.messages ?? []) as StoredMessage[],

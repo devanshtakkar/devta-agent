@@ -86,16 +86,6 @@ for (const [status, guidance] of [
   });
 }
 
-test("a full session tells the user to start a new chat rather than retry", async (t) => {
-  t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ error: "Session is full (100 messages max)" }, { status: 400 }),
-  );
-  await assert.rejects(sendChat(), (error: Error) => {
-    assert.match(chatErrorMessage(error, "send"), /100-message limit.*Start a new chat/);
-    return true;
-  });
-});
-
 test("a streamed error leaves chat retryable without displaying provider internals", async (t) => {
   t.mock.method(globalThis, "fetch", async () =>
     new Response('data: {"type":"error","errorText":"Internal provider details"}\n\ndata: [DONE]\n\n'),
