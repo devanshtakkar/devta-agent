@@ -14,3 +14,9 @@
   worktree-specific database and app user as described in the
   [worktree guide](../../docs/agent-worktrees.md#mongodb-on-u1vs2ixhroeirloexoi).
   The backend must use the dedicated app credentials.
+
+## Development OpenRouter key
+
+- On `u1VS2IxHrOEEIrLoeXOI`, read `OPENROUTER_API_KEY` from `/root/keys`
+  and set it in this worktree's gitignored `.env`. Do not source the entire
+  keys file or expose the value in output.

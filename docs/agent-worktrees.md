@@ -18,10 +18,11 @@ isolated from other agents and the main checkout.
    variable names. Do not copy `.env` or database credentials from the main
    checkout or another worktree. Reuse valid local settings already in this
    worktree. On `u1VS2IxHrOEEIrLoeXOI`, [provision a worktree database](#mongodb-on-u1vs2ixhroeirloexoi)
-   on the existing MongoDB service. On other hosts, obtain a development
-   `MONGODB_URI` from an approved source. Generate a fresh `BETTER_AUTH_SECRET`
-   for a new backend environment and use an approved OpenRouter API key for
-   AI requests. Never print, paste into agent output, or commit secrets.
+   on the existing MongoDB service and read only `OPENROUTER_API_KEY` from
+   `/root/keys` for `packages/backend/.env`. On other hosts, obtain development
+   MongoDB and OpenRouter credentials from approved sources. Generate a fresh
+   `BETTER_AUTH_SECRET` for a new backend environment. Never print, paste into
+   agent output, or commit secrets.
 
 3. Choose an unused backend port (the default is `5000`) and keep the backend
    settings in sync. Set `PORT` in `packages/backend/.env`, and set

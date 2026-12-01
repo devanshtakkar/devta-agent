@@ -63,3 +63,6 @@ engaged → married (terminal: failed / ghosted).
    [the provisioning guide](docs/agent-worktrees.md#mongodb-on-u1vs2ixhroeirloexoi).
    Do not copy `.env` or database credentials from the main checkout, and do not
    start a second MongoDB instance.
+6. On `u1VS2IxHrOEEIrLoeXOI`, use the development `OPENROUTER_API_KEY` from
+   `/root/keys` for the worktree's gitignored `packages/backend/.env`. Read
+   only that entry and never print, log, or commit the key.
