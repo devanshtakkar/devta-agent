@@ -9,7 +9,7 @@
 ## Local environment
 
 - Set `VITE_API_URL` in the gitignored `.env` to this checkout's backend URL
-  using the server's private LAN IP and actual backend port. See the
+  using the server's public IP and actual backend port. See the
   [worktree guide](../../docs/agent-worktrees.md). MongoDB credentials belong
   only in the backend environment.
 
