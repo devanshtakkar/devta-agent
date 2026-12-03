@@ -1,14 +1,16 @@
 import { Router, type Request, type Response } from "express";
-import { z } from "zod";
 import { requireAuth } from "../auth.js";
-import { setConfig } from "../services/config.js";
+import {
+  getVeniceModels,
+  isVeniceModel,
+  ModelSelectionError,
+  requireVeniceModel,
+} from "../ai/model-provider.js";
 import {
   getCurrentModelInfo,
   getModelSettings,
-  isValidModelId,
-  MAX_AVAILABLE_MODELS,
-  normalizeModelIds,
-  setAvailableModels,
+  modelSettingsSchema,
+  saveModelSettings,
 } from "../services/model-info.js";
 
 const router: Router = Router();
@@ -22,34 +24,47 @@ router.get("/", requireAuth, async (_req: Request, res: Response) => {
   }
 });
 
-const settingsBodySchema = z.object({
-  models: z.array(z.string().min(1).max(160)).min(1).max(MAX_AVAILABLE_MODELS),
-  defaultModel: z.string().min(1).max(160),
+router.get("/venice", requireAuth, async (_req: Request, res: Response) => {
+  try {
+    const models = await getVeniceModels();
+    return res.json({
+      models: models.map(({ model, name, maxImages }) => ({ model, name, supportsVision: maxImages > 0 })),
+    });
+  } catch (err) {
+    if (err instanceof ModelSelectionError) return res.status(err.status).json({ error: err.message });
+    console.error("GET /api/models/venice failed:", err);
+    return res.status(500).json({ error: "Couldn’t load Venice models." });
+  }
 });
 
 router.put("/", requireAuth, async (req: Request, res: Response) => {
-  const parsed = settingsBodySchema.safeParse(req.body);
+  const parsed = modelSettingsSchema.safeParse(req.body);
   if (!parsed.success) {
     return res
       .status(400)
       .json({ error: "Invalid request", details: parsed.error.flatten() });
   }
-  const models = normalizeModelIds(parsed.data.models);
-  if (models.length !== parsed.data.models.length) {
-    return res.status(400).json({ error: "Some model ids are invalid or duplicated" });
-  }
-  const defaultModel = parsed.data.defaultModel.trim();
-  if (!isValidModelId(defaultModel)) {
-    return res.status(400).json({ error: "Invalid default model id" });
+  const { models, defaultModel } = parsed.data;
+  if (new Set(models).size !== models.length) {
+    return res.status(400).json({ error: "Some models are duplicated." });
   }
   if (!models.includes(defaultModel)) {
     return res.status(400).json({ error: "The default model must be in the list" });
   }
   try {
-    await setAvailableModels(models);
-    await setConfig("OPENROUTER_MODEL", defaultModel);
-    return res.json({ models, defaultModel });
+    const current = await getModelSettings();
+    const toValidate = models.filter((model) =>
+      isVeniceModel(model) &&
+      (!current.models.includes(model) || (model === defaultModel && model !== current.defaultModel)),
+    );
+    if (toValidate.length) {
+      const catalog = await getVeniceModels();
+      for (const model of toValidate) requireVeniceModel(catalog, model);
+    }
+    await saveModelSettings({ models, defaultModel });
+    return res.json({ models, defaultModel, veniceEnabled: current.veniceEnabled });
   } catch (err) {
+    if (err instanceof ModelSelectionError) return res.status(err.status).json({ error: err.message });
     console.error("PUT /api/models failed:", err);
     return res.status(500).json({ error: "Failed to save model settings" });
   }

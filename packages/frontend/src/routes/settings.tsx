@@ -6,10 +6,13 @@ import { queryClient } from "@/lib/query-client";
 import {
   getBrowserTimeZone,
   getModelSettings,
+  getVeniceModels,
   modelsKeys,
   saveModelSettings,
-  type ModelSettings,
+  type ModelSelection,
 } from "@/lib/api";
+import { ApiError } from "@/lib/api-error";
+import { modelAttribution, modelLabel } from "@/lib/model-label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +22,16 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 
 export const Route = createFileRoute("/settings")({
@@ -33,22 +45,18 @@ export const Route = createFileRoute("/settings")({
   component: SettingsView,
 });
 
-/** Mirrors the API check: `vendor/model`, optional `~` prefix, no whitespace. */
-function isValidModelId(value: string): boolean {
-  const id = value.trim();
-  return (
-    id.length > 0 &&
-    id.length <= 160 &&
-    !/\s/.test(id) &&
-    /^~?[^\s/]+\/[^\s]+$/.test(id)
-  );
-}
+const providers = [
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "venice", label: "Venice" },
+] as const;
 
 function SettingsView() {
   const initial = Route.useLoaderData();
   const router = useRouter();
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState("");
+  const [veniceDraft, setVeniceDraft] = useState<string | null>(null);
+  const [provider, setProvider] = useState<"openrouter" | "venice">("openrouter");
   const [formError, setFormError] = useState<string | undefined>();
   const timeZone = getBrowserTimeZone();
 
@@ -58,6 +66,15 @@ function SettingsView() {
     initialData: initial ?? undefined,
   });
   const settings = settingsQuery.data;
+  const addingVenice = settings?.veniceEnabled === true && provider === "venice";
+  const catalogQuery = useQuery({
+    queryKey: modelsKeys.venice,
+    queryFn: getVeniceModels,
+    enabled: addingVenice,
+    staleTime: 5 * 60_000,
+  });
+  const veniceOptions = catalogQuery.data?.filter(({ model }) => !settings?.models.includes(model)) ?? [];
+  const selectedVenice = veniceOptions.find(({ model }) => model === veniceDraft);
 
   const saveMutation = useMutation({
     mutationFn: saveModelSettings,
@@ -67,14 +84,15 @@ function SettingsView() {
     },
   });
 
-  function persist(next: ModelSettings) {
+  function persist(next: ModelSelection) {
     saveMutation.mutate(next);
   }
 
   function addModel() {
     if (!settings) return;
-    const id = draft.trim();
-    if (!isValidModelId(id)) {
+    const id = addingVenice ? selectedVenice?.model : draft.trim();
+    if (!id) return;
+    if (!addingVenice && (id.length > 160 || !/^~?[^\s/]+\/[^\s]+$/.test(id))) {
       setFormError("Use an OpenRouter model id like vendor/model.");
       return;
     }
@@ -83,10 +101,14 @@ function SettingsView() {
       return;
     }
     setFormError(undefined);
-    setDraft("");
-    persist({
+    saveMutation.mutate({
       models: [...settings.models, id],
       defaultModel: settings.defaultModel,
+    }, {
+      onSuccess: () => {
+        if (addingVenice) setVeniceDraft(null);
+        else setDraft("");
+      },
     });
   }
 
@@ -159,44 +181,113 @@ function SettingsView() {
             <CardHeader>
               <CardTitle>Add a model</CardTitle>
               <CardDescription>
-                Paste a model id from openrouter.ai/models.
+                {addingVenice
+                  ? "Choose a Venice model that supports Devta’s coaching tools."
+                  : "Paste a model ID from openrouter.ai/models."}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <form
-                className="flex items-center gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
                   addModel();
                 }}
               >
-                <Input
-                  value={draft}
-                  onChange={(e) => {
-                    setDraft(e.target.value);
-                    setFormError(undefined);
-                  }}
-                  placeholder="anthropic/claude-sonnet-4.5"
-                  aria-label="OpenRouter model id"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                />
-                <Button
-                  type="submit"
-                  disabled={!draft.trim() || saveMutation.isPending}
-                >
-                  <PlusIcon data-icon="inline-start" />
-                  Add
-                </Button>
+                <FieldGroup className="gap-2">
+                  {settings.veniceEnabled && (
+                    <Field>
+                      <Select
+                        items={providers}
+                        value={provider}
+                        disabled={saveMutation.isPending}
+                        onValueChange={(value) => {
+                          if (value) setProvider(value);
+                          setFormError(undefined);
+                          saveMutation.reset();
+                        }}
+                      >
+                        <SelectTrigger aria-label="Model provider" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {providers.map(({ value, label }) => (
+                              <SelectItem key={value} value={value}>{label}</SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+                  <Field orientation="horizontal" data-invalid={Boolean(formError)}>
+                    {addingVenice ? (
+                      <Select
+                        items={veniceOptions.map(({ model, name }) => ({ value: model, label: name }))}
+                        value={selectedVenice?.model ?? null}
+                        onValueChange={setVeniceDraft}
+                        disabled={!veniceOptions.length || saveMutation.isPending}
+                      >
+                        <SelectTrigger className="min-w-0 flex-1" aria-label="Venice model">
+                          <SelectValue placeholder={catalogQuery.isPending ? "Loading models…" : "Choose a Venice model"} />
+                        </SelectTrigger>
+                        <SelectContent alignItemWithTrigger={false}>
+                          <SelectGroup>
+                            {veniceOptions.map(({ model, name, supportsVision }) => (
+                              <SelectItem key={model} value={model}>
+                                <span className="flex min-w-0 flex-col">
+                                  <span className="truncate">{name}</span>
+                                  <span className="text-muted-foreground text-xs">
+                                    {supportsVision ? "Supports screenshots" : "Text only"}
+                                  </span>
+                                </span>
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        value={draft}
+                        onChange={(e) => {
+                          setDraft(e.target.value);
+                          setFormError(undefined);
+                        }}
+                        placeholder="anthropic/claude-sonnet-4.5"
+                        aria-label="OpenRouter model ID"
+                        aria-invalid={Boolean(formError)}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                      />
+                    )}
+                    <Button
+                      type="submit"
+                      disabled={(addingVenice ? !selectedVenice : !draft.trim()) || saveMutation.isPending}
+                    >
+                      <PlusIcon data-icon="inline-start" />
+                      Add
+                    </Button>
+                  </Field>
+                </FieldGroup>
               </form>
-              {formError && (
-                <p className="text-destructive mt-2 text-xs">{formError}</p>
+              {addingVenice && catalogQuery.isError && (
+                <div className="mt-2 flex items-center gap-2">
+                  <FieldError>Couldn’t load Venice models.</FieldError>
+                  <Button size="xs" variant="outline" onClick={() => void catalogQuery.refetch()}>
+                    Retry
+                  </Button>
+                </div>
               )}
-              {saveMutation.isError && (
-                <p className="text-destructive mt-2 text-xs">
-                  Couldn&apos;t save — check the model id and try again.
+              {addingVenice && catalogQuery.isSuccess && veniceOptions.length === 0 && (
+                <p className="text-muted-foreground mt-2 text-xs">
+                  No more compatible Venice models are available.
                 </p>
+              )}
+              {formError && <FieldError className="mt-2">{formError}</FieldError>}
+              {saveMutation.isError && (
+                <FieldError className="mt-2">
+                  {settingsErrorMessage(saveMutation.error)}
+                </FieldError>
               )}
             </CardContent>
           </Card>
@@ -212,13 +303,15 @@ function SettingsView() {
             <CardContent className="flex flex-col gap-2">
               {settings.models.map((id) => {
                 const isDefault = id === settings.defaultModel;
+                const model = modelLabel(id);
                 return (
                   <div
                     key={id}
                     className="border-border flex items-center gap-2 rounded-2xl border px-3 py-2"
                   >
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                      {id}
+                    <span className="flex min-w-0 flex-1 flex-col" title={modelAttribution(id)}>
+                      <span className="truncate text-sm font-medium">{model.id}</span>
+                      <span className="text-muted-foreground text-xs">{model.provider}</span>
                     </span>
                     {isDefault ? (
                       <Badge className="shrink-0 gap-1">
@@ -262,4 +355,12 @@ function SettingsView() {
       )}
     </div>
   );
+}
+
+function settingsErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const body = error.body as { error?: unknown } | null | undefined;
+    if (typeof body?.error === "string") return body.error;
+  }
+  return "Couldn’t save model settings. Try again.";
 }

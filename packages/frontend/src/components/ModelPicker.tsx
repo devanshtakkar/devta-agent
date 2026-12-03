@@ -7,10 +7,11 @@ import {
   SettingsIcon,
 } from "lucide-react";
 import { cn } from "cn";
+import { isVeniceModel, modelAttribution, modelLabel } from "@/lib/model-label";
 
 /** `~google/gemini-2.5-pro:free` → `gemini-2.5-pro:free` */
-export function shortModelName(model: string): string {
-  const id = model.replace(/^~/, "");
+function shortModelName(model: string): string {
+  const id = modelLabel(model).id.replace(/^~/, "");
   return id.split("/").pop() || id;
 }
 
@@ -25,6 +26,7 @@ export function ModelPicker({
   models,
   onSelect,
   disabled,
+  veniceEnabled,
 }: {
   /** Model that will generate the next reply. */
   model: string | null;
@@ -32,6 +34,7 @@ export function ModelPicker({
   models: string[];
   onSelect: (model: string) => void;
   disabled?: boolean;
+  veniceEnabled?: boolean;
 }) {
   const navigate = useNavigate();
   const options = model && !models.includes(model) ? [model, ...models] : models;
@@ -41,7 +44,7 @@ export function ModelPicker({
       <Menu.Trigger
         disabled={disabled}
         aria-label="Choose the model for this chat"
-        title={model ?? "Default model"}
+        title={model ? modelAttribution(model) : "Default model"}
         className={cn(
           "flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors outline-none",
           "hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30",
@@ -50,7 +53,7 @@ export function ModelPicker({
       >
         <CpuIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">
-          {model ? shortModelName(model) : "Default model"}
+          {model ? `${modelLabel(model).provider} · ${shortModelName(model)}` : "Default model"}
         </span>
         <ChevronDownIcon className="size-3.5 shrink-0" />
       </Menu.Trigger>
@@ -78,11 +81,12 @@ export function ModelPicker({
                   key={id}
                   onClick={() => onSelect(id)}
                   className={itemClass}
+                  disabled={veniceEnabled === false && isVeniceModel(id)}
                 >
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate">{shortModelName(id)}</span>
                     <span className="text-muted-foreground truncate text-xs">
-                      {id}
+                      {modelAttribution(id)}
                     </span>
                   </span>
                   {id === model && <CheckIcon className="size-4 shrink-0" />}

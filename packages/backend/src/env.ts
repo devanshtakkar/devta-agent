@@ -18,6 +18,7 @@ const envSchema = z.object({
     .transform((v) => v.replace(/\/+$/, "")),
   OPENROUTER_API_KEY: z.string().min(1, "OPENROUTER_API_KEY is required"),
   OPENROUTER_MODEL: z.string().min(1).default("google/gemini-2.5-flash"),
+  VENICE_API_KEY: z.string().trim().optional(),
 });
 
 export const env = envSchema.parse(process.env);

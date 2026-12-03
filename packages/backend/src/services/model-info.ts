@@ -1,40 +1,24 @@
+import { z } from "zod";
+import { getVeniceModels, isVeniceModel, modelIdSchema } from "../ai/model-provider.js";
 import { env } from "../env.js";
-import { getConfig, setConfig } from "./config.js";
+import type { LegacyConfigKey } from "../models/AppConfig.js";
+import { getConfig, readConfig, setConfig } from "./config.js";
 
 const MODELS_URL = "https://openrouter.ai/api/v1/models";
 const DEFAULT_CONTEXT_LENGTH = 128_000;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
 /** Most models a user can keep in the picker. */
-export const MAX_AVAILABLE_MODELS = 50;
-const MAX_MODEL_ID_LENGTH = 160;
-
-/**
- * OpenRouter model ids look like `vendor/model` and may carry a `~` prefix or
- * routing suffixes (`:free`, `:nitro`, ...). Keep the check loose: no
- * whitespace, a vendor segment, and a sane length.
- */
-export function isValidModelId(value: string): boolean {
-  const id = value.trim();
-  return (
-    id.length > 0 &&
-    id.length <= MAX_MODEL_ID_LENGTH &&
-    !/\s/.test(id) &&
-    /^~?[^\s/]+\/[^\s]+$/.test(id)
-  );
-}
+const MAX_AVAILABLE_MODELS = 50;
 
 /** Trim, drop invalid ids and remove duplicates while keeping order. */
-export function normalizeModelIds(values: string[]): string[] {
+function normalizeModelIds(values: unknown[]): string[] {
   const seen = new Set<string>();
-  const out: string[] = [];
   for (const raw of values) {
-    const id = raw.trim();
-    if (!isValidModelId(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
+    const parsed = modelIdSchema.safeParse(raw);
+    if (parsed.success) seen.add(parsed.data);
   }
-  return out;
+  return [...seen];
 }
 
 interface OpenRouterModel {
@@ -76,6 +60,10 @@ function baseModelId(modelId: string): string {
 /** Context length for a model id, falling back to a sane default. */
 export async function getContextLength(modelId: string): Promise<number> {
   try {
+    if (isVeniceModel(modelId)) {
+      const models = await getVeniceModels();
+      return models.find((model) => model.model === modelId)?.contextLength ?? DEFAULT_CONTEXT_LENGTH;
+    }
     const lengths = await loadContextLengths();
     return (
       lengths.get(modelId) ??
@@ -88,13 +76,9 @@ export async function getContextLength(modelId: string): Promise<number> {
   }
 }
 
-/** The configured OpenRouter model, preferring the DB value over env. */
+/** The configured default for new chats and scenario suggestions. */
 export async function resolveModel(): Promise<string> {
-  try {
-    return await getConfig("OPENROUTER_MODEL");
-  } catch {
-    return env.OPENROUTER_MODEL;
-  }
+  return (await getModelSettings()).defaultModel;
 }
 
 export async function getCurrentModelInfo(): Promise<{
@@ -106,40 +90,77 @@ export async function getCurrentModelInfo(): Promise<{
   return { model, contextLength };
 }
 
-/** The model ids offered in the in-chat picker. */
-export async function getAvailableModels(): Promise<string[]> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await getConfig("OPENROUTER_MODELS"));
-  } catch {
-    parsed = undefined;
-  }
-  const models = normalizeModelIds(
-    Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [],
-  );
-  return models.length > 0 ? models : [env.OPENROUTER_MODEL];
+export const modelSettingsSchema = z.object({
+  models: z.array(modelIdSchema).min(1).max(MAX_AVAILABLE_MODELS),
+  defaultModel: modelIdSchema,
+});
+
+type ModelSettings = z.infer<typeof modelSettingsSchema>;
+
+function modelsWithDefault(models: string[], defaultModel: string): string[] {
+  const limited = models.slice(0, MAX_AVAILABLE_MODELS);
+  if (limited.includes(defaultModel)) return limited;
+  return [defaultModel, ...limited.slice(0, MAX_AVAILABLE_MODELS - 1)];
 }
 
-export async function setAvailableModels(models: string[]): Promise<string[]> {
-  const normalized = normalizeModelIds(models);
-  if (normalized.length === 0) {
-    throw new Error("At least one valid model id is required");
+async function getSavedModelSettings(): Promise<ModelSettings> {
+  try {
+    const saved = await readConfig("MODEL_SETTINGS");
+    if (saved) return modelSettingsSchema.parse(JSON.parse(saved));
+  } catch (err) {
+    console.error("Couldn’t read model settings:", err);
   }
-  await setConfig("OPENROUTER_MODELS", JSON.stringify(normalized));
-  return normalized;
+
+  // Keep the existing default and curated list until the next Settings save.
+  const [defaultModel, models] = await Promise.all([
+    getConfig("OPENROUTER_MODEL").catch(() => env.OPENROUTER_MODEL),
+    getConfig("OPENROUTER_MODELS")
+      .then((value): unknown => JSON.parse(value))
+      .then((value) => normalizeModelIds(Array.isArray(value) ? value : []).filter((model) => !isVeniceModel(model)))
+      .catch(() => []),
+  ]);
+  return { defaultModel, models };
 }
 
 /** Available models plus the default used for new chats. */
-export async function getModelSettings(): Promise<{
-  models: string[];
-  defaultModel: string;
-}> {
-  const [models, defaultModel] = await Promise.all([
-    getAvailableModels(),
-    resolveModel(),
-  ]);
+export async function getModelSettings() {
+  const saved = await getSavedModelSettings();
+  const veniceEnabled = Boolean(env.VENICE_API_KEY);
+  const models = veniceEnabled ? saved.models : saved.models.filter((model) => !isVeniceModel(model));
+  const defaultModel = !veniceEnabled && isVeniceModel(saved.defaultModel)
+    ? models[0] ?? env.OPENROUTER_MODEL
+    : saved.defaultModel;
   return {
-    models: models.includes(defaultModel) ? models : [defaultModel, ...models],
+    models: modelsWithDefault(models, defaultModel),
     defaultModel,
+    veniceEnabled,
   };
+}
+
+export async function saveModelSettings(settings: ModelSettings): Promise<void> {
+  // The list and its default must change together.
+  await setConfig("MODEL_SETTINGS", JSON.stringify(settings));
+}
+
+/** The old config API still reads and updates the OpenRouter portion of Settings. */
+export async function getLegacyModelConfig(key: LegacyConfigKey): Promise<string> {
+  const { models, defaultModel } = await getSavedModelSettings();
+  const openRouterModels = models.filter((model) => !isVeniceModel(model));
+  if (key === "OPENROUTER_MODELS") return JSON.stringify(openRouterModels);
+  return isVeniceModel(defaultModel) ? openRouterModels[0] ?? env.OPENROUTER_MODEL : defaultModel;
+}
+
+export async function setLegacyModelConfig(key: LegacyConfigKey, value: string): Promise<string> {
+  const { models, defaultModel } = await getSavedModelSettings();
+  if (key === "OPENROUTER_MODEL") {
+    const model = modelIdSchema.parse(value);
+    if (isVeniceModel(model)) throw new Error("Expected an OpenRouter model");
+    await saveModelSettings({ models: modelsWithDefault(models, model), defaultModel: model });
+    return model;
+  }
+  const requested = z.array(modelIdSchema).parse(JSON.parse(value));
+  if (requested.some(isVeniceModel)) throw new Error("Expected OpenRouter models");
+  const combined = [...new Set([...models.filter(isVeniceModel), ...requested])];
+  await saveModelSettings({ models: modelsWithDefault(combined, defaultModel), defaultModel });
+  return JSON.stringify(requested);
 }

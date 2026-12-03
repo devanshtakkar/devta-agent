@@ -10,6 +10,7 @@ import {
   sessionsKeys,
   type TokenUsage,
 } from "@/lib/api";
+import { modelAttribution } from "@/lib/model-label";
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -45,6 +46,7 @@ export function ModelUsage() {
   const usage: TokenUsage | null | undefined = detailQuery.data?.usage;
   // Prefer the session's last-used model (sessions can switch models mid-chat).
   const model = usage?.model || modelQuery.data?.model;
+  const label = model ? modelAttribution(model) : undefined;
   const contextLength = usage?.contextLength || modelQuery.data?.contextLength;
   const used = usage?.inputTokens ?? 0;
   const percent = contextLength
@@ -114,8 +116,8 @@ export function ModelUsage() {
             <dl className="mt-4 grid grid-cols-2 gap-2 text-sm">
               <div className="border-border rounded-xl border px-3 py-2">
                 <dt className="text-muted-foreground text-xs">Model</dt>
-                <dd className="mt-0.5 truncate font-medium" title={model}>
-                  {model ?? "Unknown"}
+                <dd className="mt-0.5 truncate font-medium" title={label}>
+                  {label ?? "Unknown"}
                 </dd>
               </div>
               <div className="border-border rounded-xl border px-3 py-2">

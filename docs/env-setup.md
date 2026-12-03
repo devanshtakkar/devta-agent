@@ -38,6 +38,10 @@ hostnames (e.g. `*.minepicoin.com`) for a worktree. See
    `OPENROUTER_API_KEY` values from it into `packages/backend/.env`. If the
    file does not exist, ask the user for these two values.
 
+   To enable Venice as a second provider, set `VENICE_API_KEY` in the same
+   backend file and restart the API. In the app, go to **Settings → Add a
+   model → Venice**, then choose the added model from the chat picker.
+
 4. Set `$serverHost` to the server's public IP. In `packages/backend/.env`, set
    `PORT` to the port from step 1 and `BETTER_AUTH_URL` to
    `http://<serverHost>:<port>`.
