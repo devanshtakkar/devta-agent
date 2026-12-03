@@ -6,7 +6,7 @@ This directory (`devta/`) is a pnpm monorepo (single git repo, single `pnpm-lock
 - `packages/backend/` — Express + TypeScript API (package name `d-backend`)
 - Root tracks shared files (`pnpm-workspace.yaml`, `package.json`, this file, `App+Icon+*`).
 
-Run scripts from root with filters, e.g. `pnpm --filter d-frontend dev`, `pnpm -r build`.
+Run scripts from root with filters, e.g. `pnpm --filter d-frontend dev`.
 Installs always run at root (`pnpm install`); do NOT run `pnpm install` inside `packages/*`.
 
 ## Devta — What this app is
@@ -57,3 +57,17 @@ engaged → married (terminal: failed / ghosted).
 3. When testing the app, use the login credentials in `AGENTS.local.md` (gitignored, never
    commit it). If those credentials do not work, ask the user for updated ones — do not guess
    or create a new account.
+4. On `u1VS2IxHrOEEIrLoeXOI`, never run the frontend and backend builds at the same time
+   because the machine has limited resources. When both are needed, run
+   `pnpm --filter d-frontend build` and wait for it to finish before running
+   `pnpm --filter d-backend build`. Avoid plain `pnpm -r build` on this machine because it
+   can build both packages concurrently.
+5. On the dedicated dev server `u1VS2IxHrOEEIrLoeXOI`, agents may provision a
+   separate database for each worktree on the existing local `mongod` service
+   using the root-only MongoDB admin configuration. Follow
+   [the provisioning guide](docs/agent-worktrees.md#mongodb-on-u1vs2ixhroeirloexoi).
+   Do not copy `.env` or database credentials from the main checkout, and do not
+   start a second MongoDB instance.
+6. On `u1VS2IxHrOEEIrLoeXOI`, use the development `OPENROUTER_API_KEY` from
+   `/root/keys` for the worktree's gitignored `packages/backend/.env`. Read
+   only that entry and never print, log, or commit the key.

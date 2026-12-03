@@ -198,6 +198,7 @@ export interface ConnectionToolPart {
 
 export interface CreateConnectionBody {
   originSessionId?: string;
+  promoteOriginSession?: boolean;
   name: string;
   stage?: ConnectionStage;
   summary?: string;
@@ -263,6 +264,7 @@ export interface SaveSavedApproachBody {
 export interface SessionListItem {
   uuid: string;
   title: string;
+  parentSessionId?: string | null;
   connectionName?: string | null;
   model?: string | null;
   updatedAt: string;
@@ -282,6 +284,7 @@ export interface TokenUsage {
 export interface ChatSessionDetail {
   uuid: string;
   title: string;
+  parentSessionId?: string | null;
   model?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -378,6 +381,13 @@ export function createSession() {
   return apiFetch<SessionListItem>("/api/sessions", { method: "POST" });
 }
 
+export function forkSession(uuid: string, messageId: string) {
+  return apiFetch<ChatSessionDetail>(`/api/sessions/${uuid}/fork`, {
+    method: "POST",
+    body: JSON.stringify({ messageId }),
+  });
+}
+
 export function getCurrentModel() {
   return apiFetch<ModelInfo>("/api/models/current");
 }
@@ -438,6 +448,13 @@ export function renameSession(uuid: string, title: string) {
   return apiFetch<{ uuid: string; title: string }>(`/api/sessions/${uuid}`, {
     method: "PATCH",
     body: JSON.stringify({ title }),
+  });
+}
+
+export function moveSessionToTopLevel(uuid: string) {
+  return apiFetch<{ uuid: string; parentSessionId: null }>(`/api/sessions/${uuid}`, {
+    method: "PATCH",
+    body: JSON.stringify({ parentSessionId: null }),
   });
 }
 

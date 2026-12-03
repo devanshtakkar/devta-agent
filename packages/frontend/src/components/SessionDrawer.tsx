@@ -1,11 +1,14 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import {
   BookmarkIcon,
   CalendarDaysIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   EllipsisVerticalIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
@@ -18,6 +21,7 @@ import {
   createSession,
   deleteSession,
   listSessions,
+  moveSessionToTopLevel,
   renameSession,
   sessionsKeys,
   STAGE_LABELS,
@@ -58,6 +62,49 @@ function timeAgo(iso: string): string {
   return new Date(iso).toLocaleDateString();
 }
 
+interface SessionBranch {
+  session: SessionListItem;
+  children: SessionBranch[];
+  latestActivity: string;
+  containsActiveChat: boolean;
+  depth: number;
+}
+
+function buildSessionTree(sessions: SessionListItem[], activeUuid: string | null) {
+  const branches = new Map<string, SessionBranch>();
+  for (const session of sessions) {
+    branches.set(session.uuid, {
+      session,
+      children: [],
+      latestActivity: session.updatedAt,
+      containsActiveChat: session.uuid === activeUuid,
+      depth: 0,
+    });
+  }
+  const roots: SessionBranch[] = [];
+  for (const branch of branches.values()) {
+    const parentId = branch.session.parentSessionId;
+    const parent = parentId ? branches.get(parentId) : undefined;
+    if (parent) parent.children.push(branch);
+    else roots.push(branch);
+  }
+
+  function sortBranches(siblings: SessionBranch[], depth: number) {
+    for (const branch of siblings) {
+      branch.depth = depth;
+      sortBranches(branch.children, depth + 1);
+      const latestChild = branch.children[0]?.latestActivity;
+      if (latestChild && latestChild > branch.latestActivity) branch.latestActivity = latestChild;
+      branch.containsActiveChat ||= branch.children.some((child) => child.containsActiveChat);
+    }
+    // A reply in a fork brings the whole conversation family into Recents.
+    siblings.sort((a, b) => b.latestActivity.localeCompare(a.latestActivity));
+  }
+
+  sortBranches(roots, 0);
+  return roots;
+}
+
 export function SessionDrawer({
   open,
   onOpenChange,
@@ -78,6 +125,7 @@ export function SessionDrawer({
   >(null);
   const [confirmText, setConfirmText] = useState("");
   const [savedApproachesExpanded, setSavedApproachesExpanded] = useState(false);
+  const [collapsedBranches, setCollapsedBranches] = useState(() => new Map<string, string | null>());
   const savedApproaches = useSavedApproaches();
   const savedGroups = useMemo(
     () => groupSavedApproaches(savedApproaches),
@@ -90,6 +138,10 @@ export function SessionDrawer({
     enabled: open,
     staleTime: 30_000,
   });
+  const sessionTree = useMemo(
+    () => buildSessionTree(listQuery.data ?? [], activeUuid),
+    [listQuery.data, activeUuid],
+  );
 
   function close() {
     setMenuUuid(null);
@@ -121,6 +173,15 @@ export function SessionDrawer({
       void queryClient.invalidateQueries({
         queryKey: sessionsKeys.detail(vars.uuid),
       });
+    },
+  });
+
+  const moveMutation = useMutation({
+    mutationFn: moveSessionToTopLevel,
+    onSuccess: (_data, uuid) => {
+      setMenuUuid((openUuid) => openUuid === uuid ? null : openUuid);
+      setConfirmDelete(null);
+      invalidateList();
     },
   });
 
@@ -299,25 +360,35 @@ export function SessionDrawer({
               </p>
             )}
 
-            <ul>
-              {listQuery.data?.map((s) => {
+            <ul aria-label="Recent chats">
+              {sessionTree.map(function renderBranch(branch): ReactNode {
+                const { session: s, children, depth, containsActiveChat } = branch;
+                const isFork = Boolean(s.parentSessionId);
                 const isActive = s.uuid === activeUuid;
                 const isEditing = editingUuid === s.uuid;
                 const isMenuOpen = menuUuid === s.uuid;
                 const isConfirming = confirmDelete === s.uuid;
-                return (
-                  <li
-                    key={s.uuid}
-                    className={`border-border/50 border-b border-l-[3px] transition-colors ${
+                const hasForks = children.length > 0;
+                // Reveal a newly opened descendant, while still allowing its
+                // branch to be collapsed explicitly from the current chat.
+                const forksOpen = !collapsedBranches.has(s.uuid) ||
+                  (containsActiveChat && !isActive && collapsedBranches.get(s.uuid) !== activeUuid);
+                const row = (
+                  <div
+                    key={`row-${s.uuid}`}
+                    className={cn(
+                      "transition-colors",
+                      isFork ? "me-1 rounded-lg" : "border-border/50 border-l-[3px]",
+                      !isFork && !hasForks && "border-b",
                       isActive
                         ? "border-l-primary bg-primary/10"
                         : isMenuOpen
                           ? "border-l-transparent bg-muted/50"
-                          : "border-l-transparent"
-                    }`}
+                          : "border-l-transparent",
+                    )}
                   >
                     {isEditing ? (
-                      <div className="flex items-center gap-2 px-4 py-3">
+                      <div className={cn("flex items-center gap-2 px-4", isFork ? "py-1.5" : "py-3")}>
                         <input
                           // eslint-disable-next-line jsx-a11y/no-autofocus -- explicit user action
                           autoFocus
@@ -352,35 +423,60 @@ export function SessionDrawer({
                     ) : (
                       <>
                         <div className="flex items-stretch">
+                          {hasForks && (
+                            <Collapsible.Trigger
+                              className={cn(
+                                "text-muted-foreground focus-visible:ring-ring inline-flex shrink-0 items-center justify-center self-center rounded-md outline-none focus-visible:ring-2",
+                                isFork ? "ms-1 size-8" : "ms-2 size-9",
+                              )}
+                              aria-label={`${forksOpen ? "Collapse" : "Expand"} forks for ${s.title}`}
+                            >
+                              <ChevronRightIcon className={cn("size-4", forksOpen && "rotate-90")} />
+                            </Collapsible.Trigger>
+                          )}
                           <Link
                             to="/s/$sessionId"
                             params={{ sessionId: s.uuid }}
                             onClick={close}
-                            className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3"
+                            aria-current={isActive ? "page" : undefined}
+                            className={cn(
+                              "flex min-w-0 flex-1 items-center",
+                              isFork
+                                ? cn("min-h-10 pe-2", !hasForks && "ps-9")
+                                : cn("gap-3 pe-4 py-3", hasForks ? "ps-2" : "ps-4"),
+                            )}
                           >
-                            <MessageSquareIcon className="text-muted-foreground size-5 shrink-0" />
-                            <span className="min-w-0 flex-1">
-                              <span className="flex min-w-0 items-center gap-2">
-                                <span className="truncate text-[15px] font-medium">
-                                  {s.title}
+                            {!isFork && !hasForks && (
+                              <MessageSquareIcon className="text-muted-foreground size-5 shrink-0" />
+                            )}
+                            {isFork ? (
+                              <span className="min-w-0 truncate text-sm" title={s.title}>
+                                {s.title}
+                              </span>
+                            ) : (
+                              <span className="min-w-0 flex-1">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="truncate text-[15px] font-medium">
+                                    {s.title}
+                                  </span>
+                                  {s.connectionName && (
+                                    <Badge
+                                      variant="secondary"
+                                      className="max-w-32 truncate"
+                                    >
+                                      {s.connectionName}
+                                    </Badge>
+                                  )}
                                 </span>
-                                {s.connectionName && (
-                                  <Badge
-                                    variant="secondary"
-                                    className="max-w-32 truncate"
-                                  >
-                                    {s.connectionName}
-                                  </Badge>
-                                )}
+                                <span className="text-muted-foreground mt-0.5 block truncate text-xs">
+                                  {s.messageCount === 0
+                                    ? "No messages yet"
+                                    : s.preview || `${s.messageCount} messages`}
+                                  {" · "}
+                                  {timeAgo(s.updatedAt)}
+                                </span>
                               </span>
-                              <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-                                {s.messageCount === 0
-                                  ? "No messages yet"
-                                  : s.preview || `${s.messageCount} messages`}
-                                {" · "}
-                                {timeAgo(s.updatedAt)}
-                              </span>
-                            </span>
+                            )}
                           </Link>
                           <div className="flex items-center pr-2">
                             <Button
@@ -407,6 +503,18 @@ export function SessionDrawer({
                             >
                               Rename
                             </Button>
+                            {isFork && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={moveMutation.isPending}
+                                onClick={() => moveMutation.mutate(s.uuid)}
+                              >
+                                {moveMutation.isPending && moveMutation.variables === s.uuid
+                                  ? "Moving…"
+                                  : "Move to top level"}
+                              </Button>
+                            )}
                             {isConfirming ? (
                               <>
                                 <Button
@@ -436,11 +544,39 @@ export function SessionDrawer({
                                 Delete
                               </Button>
                             )}
+                            {moveMutation.isError && moveMutation.variables === s.uuid && (
+                              <p role="alert" className="text-destructive w-full text-xs">
+                                Couldn&apos;t move the chat. Try again.
+                              </p>
+                            )}
                           </div>
                         )}
                       </>
                     )}
-                  </li>
+                  </div>
+                );
+                if (!hasForks) return <li key={s.uuid}>{row}</li>;
+
+                return (
+                  <Collapsible.Root
+                    key={s.uuid}
+                    render={<li />}
+                    open={forksOpen}
+                    onOpenChange={(expanded) => setCollapsedBranches((current) => {
+                      const next = new Map(current);
+                      if (expanded) next.delete(s.uuid);
+                      else next.set(s.uuid, activeUuid);
+                      return next;
+                    })}
+                  >
+                    {row}
+                    <Collapsible.Panel
+                      render={<ul />}
+                      className={depth < 4 ? "border-border/60 ms-4 border-s" : undefined}
+                    >
+                      {children.map(renderBranch)}
+                    </Collapsible.Panel>
+                  </Collapsible.Root>
                 );
               })}
             </ul>

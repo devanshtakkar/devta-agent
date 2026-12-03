@@ -13,41 +13,18 @@ isolated from other agents and the main checkout.
    pnpm install
    ```
 
-2. Create local environment files for this worktree. `.env` is gitignored; do
-   not commit it. If the main checkout has working local environment files,
-   copy them into this worktree, then adjust ports and URLs for this worktree:
+2. Set up this worktree's gitignored `packages/backend/.env` and
+   `packages/frontend/.env`. Use the `.env.example` files as references for
+   variable names. Do not copy `.env` or database credentials from the main
+   checkout or another worktree. Reuse valid local settings already in this
+   worktree. On `u1VS2IxHrOEEIrLoeXOI`, [provision a worktree database](#mongodb-on-u1vs2ixhroeirloexoi)
+   on the existing MongoDB service and read only `OPENROUTER_API_KEY` from
+   `/root/keys` for `packages/backend/.env`. On other hosts, obtain development
+   MongoDB and OpenRouter credentials from approved sources. Generate a fresh
+   `BETTER_AUTH_SECRET` for a new backend environment. Never print, paste into
+   agent output, or commit secrets.
 
-   ```sh
-   cp /path/to/main-checkout/packages/backend/.env packages/backend/.env
-   cp /path/to/main-checkout/packages/frontend/.env packages/frontend/.env
-   ```
-
-   If the main checkout does not have those files, copy the examples instead:
-
-   ```sh
-   cp packages/backend/.env.example packages/backend/.env
-   cp packages/frontend/.env.example packages/frontend/.env
-   ```
-
-   Fill in valid local credentials/secrets only from an approved source. Never
-   print, paste into agent output, or commit secrets. Do not copy `.env` from a
-   worktree belonging to another agent unless explicitly authorized.
-
-3. Give this worktree its own MongoDB database. On the shared server, read the
-   agent connection URI from `/root/.config/mongodb/dev_agent.uri` and set
-   `MONGODB_URI` in `packages/backend/.env`. Do this even if you copied a
-   working backend `.env` from the main checkout.
-
-   Use a unique database name for this worktree, such as
-   `devta_wt_groovy_hedgehog`. Put it in the URI's database path, after the
-   host and before `?` (for example, `.../devta_wt_groovy_hedgehog?...`).
-   Preserve the credentials and query options from the saved URI, including
-   `authSource`. The backend and Better Auth both use the database selected
-   by this URI. MongoDB creates the database on the first write, so agents
-   can start with an empty database without using the admin URI or writing
-   to the main checkout's database.
-
-4. Choose an unused backend port (the default is `5000`) and keep the backend
+3. Choose an unused backend port (the default is `5000`) and keep the backend
    settings in sync. Set `PORT` in `packages/backend/.env`, and set
    `BETTER_AUTH_URL` and `VITE_API_URL` to
    `http://<server-public-ip>:<backend-port>`. Use the server's public IP for
@@ -56,7 +33,7 @@ isolated from other agents and the main checkout.
    update `BETTER_AUTH_URL` and `VITE_API_URL` to the actual port printed by the
    backend, then restart both services so API requests and auth use that port.
 
-5. Start the frontend and note the exact URL/port Vite prints:
+4. Start the frontend and note the exact URL/port Vite prints:
 
    ```sh
    pnpm dev:frontend
@@ -68,7 +45,7 @@ isolated from other agents and the main checkout.
    server public IP (for example, `http://<server-public-ip>:5174`). This is required
    for CORS and auth. Restart affected processes after editing `.env`.
 
-6. In a second terminal, start the backend:
+5. In a second terminal, start the backend:
 
    ```sh
    pnpm dev:backend
@@ -95,18 +72,52 @@ isolated from other agents and the main checkout.
    selected a different port than configured, also correct `BETTER_AUTH_URL`
    and the frontend's `VITE_API_URL`, then restart both services.
 
-7. Test using the local login credentials in `AGENTS.local.md`. A fresh
+6. Test using the local login credentials in `AGENTS.local.md`. A fresh
    worktree database does not contain accounts from the main checkout. If
    those credentials do not work, ask the user for updated credentials or to
    provision the test account in this database; do not guess or create an
    account.
 
-## Public access
+## MongoDB on u1VS2IxHrOEEIrLoeXOI
 
-Run the dev servers directly on the host network, bound to `0.0.0.0`. Share
-the frontend URL using the server's public IP and the actual Vite port, so it
-opens from another device. Keep the database and other internal services on
-their existing interfaces.
+This is a dedicated development server. Agents running as OS root may
+provision a development database on the existing `mongod` system service
+(port `27017`). Confirm the hostname and check `systemctl is-active mongod`.
+If the service is stopped, start the installed service; do not run a separate
+`mongod` instance or change its authentication or bind address.
+
+1. Use the root-only admin URI in `/root/.config/mongodb/mongodb_admin.uri`.
+   Read it inside the provisioning process and confirm it targets the local
+   service. Keep it out of command-line arguments, logs, and `.env` files.
+2. Choose a database name unique to this worktree, such as
+   `devta_<worktree_slug>` with a unique suffix if needed. If this worktree
+   already has a working URI for its own database, reuse it. Otherwise create
+   an application user in the new database with a generated password and
+   `readWrite` on that database only. Do not overwrite another checkout's
+   database or user. MongoDB materializes the database on the first write.
+3. Store the application user's URI as `MONGODB_URI` in this worktree's
+   `packages/backend/.env` with file mode `0600`. The local Unix socket is
+   `/tmp/mongodb-27017.sock`; its URI form is
+   `mongodb://<user>:<password>@%2Ftmp%2Fmongodb-27017.sock/<database>?authSource=<database>`.
+   Escape the credential components if needed. Verify authenticated access
+   with the app credentials (a `ping` alone does not verify access) and let
+   the backend seed its defaults on startup.
+
+This provisions a MongoDB user, separate from the Devta login in
+`AGENTS.local.md`.
+
+## Host-network access and safety
+
+On the Linux development machine `u1VS2IxHrOEEIrLoeXOI` (verify with
+`hostname`), run **both** the Vite frontend and the Express backend bound to
+`0.0.0.0`. From the worktree root, start the frontend with `pnpm dev:frontend`
+and the backend with `pnpm dev:backend` in separate terminals. Both commands
+already bind to `0.0.0.0` in this repo.
+
+`0.0.0.0` is the listen address. Use the server's public IP and actual ports in
+app URLs and links shared with the user. Keep MongoDB and other internal
+services on their existing interfaces. Do not use the main checkout's
+Cloudflare tunnel for a worktree.
 
 ## Worktree hygiene
 
@@ -118,5 +129,4 @@ their existing interfaces.
   the actual frontend/backend ports and any setup limitations, but never include
   secret values.
 - For Windows-specific port and frontend setup, see
-  [env-setup.md](env-setup.md). Use the MongoDB setup above for worktrees on
-  the shared server.
+  [env-setup.md](env-setup.md).
