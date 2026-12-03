@@ -6,7 +6,7 @@ This directory (`devta/`) is a pnpm monorepo (single git repo, single `pnpm-lock
 - `packages/backend/` — Express + TypeScript API (package name `d-backend`)
 - Root tracks shared files (`pnpm-workspace.yaml`, `package.json`, this file, `App+Icon+*`).
 
-Run scripts from root with filters, e.g. `pnpm --filter d-frontend dev`, `pnpm -r build`.
+Run scripts from root with filters, e.g. `pnpm --filter d-frontend dev`.
 Installs always run at root (`pnpm install`); do NOT run `pnpm install` inside `packages/*`.
 
 ## Devta — What this app is
@@ -57,3 +57,9 @@ engaged → married (terminal: failed / ghosted).
 3. When testing the app, use the login credentials in `AGENTS.local.md` (gitignored, never
    commit it). If those credentials do not work, ask the user for updated ones — do not guess
    or create a new account.
+4. On the resource-constrained host `u1VS2IxHrOEEIrLoeXOI` (check with `hostname`),
+   run build, lint, and test commands one at a time across frontend and backend.
+   Wait for each command to finish before starting the next. Use separate
+   `pnpm --filter` commands or set `--workspace-concurrency=1` for recursive runs,
+   e.g. `pnpm -r --workspace-concurrency=1 build`. Plain `pnpm build` at the
+   root runs package builds in parallel, so use one of the serial options instead.
