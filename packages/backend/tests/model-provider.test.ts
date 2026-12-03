@@ -20,6 +20,7 @@ test("Venice integrates with the existing picker, structured output, and streame
   const {
     getContextLength,
     getModelSettings,
+    resolveSmallModel,
     saveModelSettings,
     setLegacyModelConfig,
   } = await import("../src/services/model-info.js");
@@ -99,6 +100,8 @@ test("Venice integrates with the existing picker, structured output, and streame
   });
 
   assert.equal((await getModelSettings()).defaultModel, legacyModel);
+  assert.equal(await resolveSmallModel(), legacyModel);
+  assert.equal(await resolveSmallModel("venice:vision-model"), "venice:vision-model");
   assert.equal(modelIdSchema.parse(legacyModel), legacyModel);
   const openRouter = await selectLanguageModel(legacyModel);
   assert.notEqual(typeof openRouter.languageModel, "string");
@@ -146,14 +149,31 @@ test("Venice integrates with the existing picker, structured output, and streame
     function: { name: "proposeApproaches" },
   });
 
-  await saveModelSettings({ models: [legacyModel, "venice:vision-model"], defaultModel: "venice:vision-model" });
+  const models = [legacyModel, "venice:vision-model", "venice:text-model"];
+  await saveModelSettings({ models, defaultModel: "venice:vision-model", smallModel: legacyModel });
   assert.equal((await getModelSettings()).defaultModel, "venice:vision-model");
+  assert.equal(await resolveSmallModel(), legacyModel);
+  assert.equal(await resolveSmallModel("venice:vision-model"), legacyModel);
+
+  await saveModelSettings({ models, defaultModel: "venice:vision-model", smallModel: "venice:text-model" });
+  assert.equal(await resolveSmallModel(legacyModel), "venice:text-model");
   env.VENICE_API_KEY = undefined;
-  assert.deepEqual(await getModelSettings(), { models: [legacyModel], defaultModel: legacyModel, veniceEnabled: false });
+  assert.deepEqual(await getModelSettings(), {
+    models: [legacyModel],
+    defaultModel: legacyModel,
+    smallModel: null,
+    veniceEnabled: false,
+  });
+  assert.equal(await resolveSmallModel(), legacyModel);
   await assert.rejects(selectLanguageModel("venice:vision-model"), /not configured/);
   env.VENICE_API_KEY = "venice-test-only";
   await setLegacyModelConfig("OPENROUTER_MODEL", "anthropic/claude-sonnet-4.5");
   const restored = await getModelSettings();
   assert.equal(restored.defaultModel, "anthropic/claude-sonnet-4.5");
+  assert.equal(restored.smallModel, "venice:text-model");
   assert.ok(restored.models.includes("venice:vision-model"));
+
+  await saveModelSettings({ models: [legacyModel, "venice:vision-model"], defaultModel: legacyModel, smallModel: restored.smallModel });
+  assert.equal((await getModelSettings()).smallModel, null);
+  assert.equal(await resolveSmallModel(), legacyModel);
 });

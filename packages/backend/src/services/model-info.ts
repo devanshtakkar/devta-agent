@@ -76,9 +76,15 @@ export async function getContextLength(modelId: string): Promise<number> {
   }
 }
 
-/** The configured default for new chats and scenario suggestions. */
+/** The configured default for new chats. */
 export async function resolveModel(): Promise<string> {
   return (await getModelSettings()).defaultModel;
+}
+
+/** Use the small model when configured, otherwise the task's usual model. */
+export async function resolveSmallModel(fallback?: string): Promise<string> {
+  const { smallModel, defaultModel } = await getModelSettings();
+  return smallModel ?? fallback ?? defaultModel;
 }
 
 export async function getCurrentModelInfo(): Promise<{
@@ -93,6 +99,7 @@ export async function getCurrentModelInfo(): Promise<{
 export const modelSettingsSchema = z.object({
   models: z.array(modelIdSchema).min(1).max(MAX_AVAILABLE_MODELS),
   defaultModel: modelIdSchema,
+  smallModel: modelIdSchema.nullish(),
 });
 
 type ModelSettings = z.infer<typeof modelSettingsSchema>;
@@ -122,24 +129,31 @@ async function getSavedModelSettings(): Promise<ModelSettings> {
   return { defaultModel, models };
 }
 
-/** Available models plus the default used for new chats. */
+/** Available models, the chat default, and the optional model for small tasks. */
 export async function getModelSettings() {
   const saved = await getSavedModelSettings();
   const veniceEnabled = Boolean(env.VENICE_API_KEY);
-  const models = veniceEnabled ? saved.models : saved.models.filter((model) => !isVeniceModel(model));
+  const available = veniceEnabled ? saved.models : saved.models.filter((model) => !isVeniceModel(model));
   const defaultModel = !veniceEnabled && isVeniceModel(saved.defaultModel)
-    ? models[0] ?? env.OPENROUTER_MODEL
+    ? available[0] ?? env.OPENROUTER_MODEL
     : saved.defaultModel;
+  const models = modelsWithDefault(available, defaultModel);
   return {
-    models: modelsWithDefault(models, defaultModel),
+    models,
     defaultModel,
+    smallModel: saved.smallModel && models.includes(saved.smallModel) ? saved.smallModel : null,
     veniceEnabled,
   };
 }
 
 export async function saveModelSettings(settings: ModelSettings): Promise<void> {
-  // The list and its default must change together.
-  await setConfig("MODEL_SETTINGS", JSON.stringify(settings));
+  // Save the list and both selections together, including after legacy list edits.
+  const { models, defaultModel, smallModel } = settings;
+  await setConfig("MODEL_SETTINGS", JSON.stringify({
+    models,
+    defaultModel,
+    smallModel: smallModel && models.includes(smallModel) ? smallModel : null,
+  }));
 }
 
 /** The old config API still reads and updates the OpenRouter portion of Settings. */
@@ -151,16 +165,16 @@ export async function getLegacyModelConfig(key: LegacyConfigKey): Promise<string
 }
 
 export async function setLegacyModelConfig(key: LegacyConfigKey, value: string): Promise<string> {
-  const { models, defaultModel } = await getSavedModelSettings();
+  const { models, defaultModel, smallModel } = await getSavedModelSettings();
   if (key === "OPENROUTER_MODEL") {
     const model = modelIdSchema.parse(value);
     if (isVeniceModel(model)) throw new Error("Expected an OpenRouter model");
-    await saveModelSettings({ models: modelsWithDefault(models, model), defaultModel: model });
+    await saveModelSettings({ models: modelsWithDefault(models, model), defaultModel: model, smallModel });
     return model;
   }
   const requested = z.array(modelIdSchema).parse(JSON.parse(value));
   if (requested.some(isVeniceModel)) throw new Error("Expected OpenRouter models");
   const combined = [...new Set([...models.filter(isVeniceModel), ...requested])];
-  await saveModelSettings({ models: modelsWithDefault(combined, defaultModel), defaultModel });
+  await saveModelSettings({ models: modelsWithDefault(combined, defaultModel), defaultModel, smallModel });
   return JSON.stringify(requested);
 }

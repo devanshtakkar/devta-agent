@@ -51,18 +51,27 @@ router.put("/", requireAuth, async (req: Request, res: Response) => {
   if (!models.includes(defaultModel)) {
     return res.status(400).json({ error: "The default model must be in the list" });
   }
+  if (parsed.data.smallModel && !models.includes(parsed.data.smallModel)) {
+    return res.status(400).json({ error: "The small model must be in the list" });
+  }
   try {
     const current = await getModelSettings();
+    const previousSmallModel = current.smallModel && models.includes(current.smallModel) ? current.smallModel : null;
+    const smallModel = parsed.data.smallModel === undefined ? previousSmallModel : parsed.data.smallModel;
     const toValidate = models.filter((model) =>
       isVeniceModel(model) &&
-      (!current.models.includes(model) || (model === defaultModel && model !== current.defaultModel)),
+      (
+        !current.models.includes(model) ||
+        (model === defaultModel && model !== current.defaultModel) ||
+        (model === smallModel && model !== current.smallModel)
+      ),
     );
     if (toValidate.length) {
       const catalog = await getVeniceModels();
       for (const model of toValidate) requireVeniceModel(catalog, model);
     }
-    await saveModelSettings({ models, defaultModel });
-    return res.json({ models, defaultModel, veniceEnabled: current.veniceEnabled });
+    await saveModelSettings({ models, defaultModel, smallModel });
+    return res.json({ models, defaultModel, smallModel, veniceEnabled: current.veniceEnabled });
   } catch (err) {
     if (err instanceof ModelSelectionError) return res.status(err.status).json({ error: err.message });
     console.error("PUT /api/models failed:", err);

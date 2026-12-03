@@ -50,6 +50,8 @@ const providers = [
   { value: "venice", label: "Venice" },
 ] as const;
 
+const AUTOMATIC_SMALL_MODEL = "automatic";
+
 function SettingsView() {
   const initial = Route.useLoaderData();
   const router = useRouter();
@@ -83,6 +85,11 @@ function SettingsView() {
       void queryClient.invalidateQueries({ queryKey: modelsKeys.current });
     },
   });
+
+  const smallModelOptions = [
+    { value: AUTOMATIC_SMALL_MODEL, label: "Automatic" },
+    ...(settings?.models ?? []).map((value) => ({ value, label: modelAttribution(value) })),
+  ];
 
   function persist(next: ModelSelection) {
     saveMutation.mutate(next);
@@ -177,6 +184,47 @@ function SettingsView() {
 
       {settings && (
         <div className="flex flex-col gap-4 pb-4">
+          <Card size="sm">
+            <CardHeader>
+              <CardTitle>Small model</CardTitle>
+              <CardDescription>
+                Used for quick tasks like chat titles and scenario names. Choose
+                a saved OpenRouter or Venice model, or leave it on Automatic.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Select
+                items={smallModelOptions}
+                value={settings.smallModel ?? AUTOMATIC_SMALL_MODEL}
+                disabled={saveMutation.isPending}
+                onValueChange={(value) => {
+                  if (value === null) return;
+                  persist({
+                    models: settings.models,
+                    defaultModel: settings.defaultModel,
+                    smallModel: value === AUTOMATIC_SMALL_MODEL ? null : value,
+                  });
+                }}
+              >
+                <SelectTrigger aria-label="Small model" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {smallModelOptions.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {saveMutation.isError && saveMutation.variables.smallModel !== undefined && (
+                <FieldError className="mt-2" role="alert">
+                  {settingsErrorMessage(saveMutation.error)}
+                </FieldError>
+              )}
+            </CardContent>
+          </Card>
+
           <Card size="sm">
             <CardHeader>
               <CardTitle>Add a model</CardTitle>
@@ -284,7 +332,7 @@ function SettingsView() {
                 </p>
               )}
               {formError && <FieldError className="mt-2">{formError}</FieldError>}
-              {saveMutation.isError && (
+              {saveMutation.isError && saveMutation.variables.smallModel === undefined && (
                 <FieldError className="mt-2">
                   {settingsErrorMessage(saveMutation.error)}
                 </FieldError>

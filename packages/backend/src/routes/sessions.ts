@@ -6,7 +6,6 @@ import {
   hasToolCall,
   stepCountIs,
   streamText,
-  type LanguageModel,
   type UIMessage,
 } from "ai";
 import { z } from "zod";
@@ -21,6 +20,7 @@ import {
 import {
   getContextLength,
   resolveModel,
+  resolveSmallModel,
 } from "../services/model-info.js";
 import { SYSTEM_PROMPT, chatTools } from "../ai/coach.js";
 import {
@@ -258,17 +258,19 @@ function toListItem(doc: {
 function refreshTitleIfDefault(
   sessionId: unknown,
   situation: string,
-  model: LanguageModel,
-  usingVenice: boolean,
+  chatModel: string,
 ) {
   void (async () => {
+    let modelId = chatModel;
     try {
       const session = await ChatSession.findById(sessionId).lean<{
         title: string;
       } | null>();
       if (!session || session.title !== "New chat") return;
+      modelId = await resolveSmallModel(chatModel);
+      const { languageModel } = await selectLanguageModel(modelId);
       const { object } = await generateObject({
-        model,
+        model: languageModel,
         schema: titleSchema,
         system:
           "Generate a very short chat title (5 words max, plain text, no quotes, no emoji) summarising the user's request.",
@@ -281,7 +283,7 @@ function refreshTitleIfDefault(
         { $set: { title } },
       );
     } catch (err) {
-      if (usingVenice) veniceErrorMessage(err);
+      if (isVeniceModel(modelId)) veniceErrorMessage(err);
       else console.error("AI title generation failed:", err);
     }
   })();
@@ -588,7 +590,7 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     if (isFirstUserMessage) {
       const firstUser = incoming.find((message) => message.role === "user");
       const text = firstUser ? messageText(toStoredMessage(firstUser)) : "";
-      if (text) refreshTitleIfDefault(session._id, text, languageModel, usingVenice);
+      if (text) refreshTitleIfDefault(session._id, text, modelId);
     }
     await stream;
   } catch (err) {

@@ -297,9 +297,11 @@ export interface ModelInfo {
 export interface ModelSelection {
   models: string[];
   defaultModel: string;
+  smallModel?: string | null;
 }
 
 export interface ModelSettings extends ModelSelection {
+  smallModel: string | null;
   veniceEnabled: boolean;
 }
 

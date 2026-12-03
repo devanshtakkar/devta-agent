@@ -8,7 +8,7 @@ import {
   selectLanguageModel,
   veniceErrorMessage,
 } from "../ai/model-provider.js";
-import { resolveModel } from "../services/model-info.js";
+import { resolveSmallModel } from "../services/model-info.js";
 import { ChatSession } from "../models/ChatSession.js";
 
 const router: Router = Router();
@@ -82,7 +82,7 @@ router.post("/suggest", requireAuth, async (req: Request, res: Response) => {
   }
   const { starter, overview, sessionId, existing } = parsed.data;
   const userId = getUserId(req);
-  const model = await resolveModel();
+  const model = await resolveSmallModel();
 
   try {
     const context = sessionId ? await lastUserText(sessionId, userId) : "";
