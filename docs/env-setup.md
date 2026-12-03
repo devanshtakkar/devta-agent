@@ -1,9 +1,10 @@
-# Agent: Environment Setup For A New Worktree
+# Worktree environment setup on Windows
 
-You are working in a new worktree. `packages/backend/.env` and
-`packages/frontend/.env` are gitignored, so they do not exist here, and
-`node_modules` is not shared between worktrees. Before running or testing the
-app, follow these steps exactly.
+Follow the [worktree guide](agent-worktrees.md) for installing dependencies,
+configuring ports and URLs, starting the dev servers, and verifying auth and
+CORS. On the dedicated dev server `u1VS2IxHrOEEIrLoeXOI`, use the
+[local MongoDB provisioning steps](agent-worktrees.md#mongodb-on-u1vs2ixhroeirloexoi)
+instead of the Windows credential source below.
 
 Always use the server's public IP in frontend/backend `.env` URLs — never
 localhost, a private IP, or a hostname. Never use the shared cloudflared tunnel
@@ -34,7 +35,7 @@ hostnames (e.g. `*.minepicoin.com`) for a worktree. See
    Copy-Item packages\frontend\.env.example packages\frontend\.env -Force
    ```
 
-3. Read `C:\home\kiki\keys\env-variables.txt` and copy the `MONGODB_URI` and
+3. On the Windows dev host, read `C:\home\kiki\keys\env-variables.txt` and copy the `MONGODB_URI` and
    `OPENROUTER_API_KEY` values from it into `packages/backend/.env`. If the
    file does not exist, ask the user for these two values.
 

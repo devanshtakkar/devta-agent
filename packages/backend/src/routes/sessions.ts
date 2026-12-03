@@ -1,5 +1,5 @@
-import { Router, type Request, type Response } from "express";
-import { randomUUID } from "node:crypto";
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { createHash, randomUUID } from "node:crypto";
 import {
   convertToModelMessages,
   generateObject,
@@ -43,9 +43,10 @@ const patchBodySchema = z
   .object({
     title: z.string().trim().min(1, "title is required").max(80).optional(),
     model: modelIdSchema.optional(),
+    parentSessionId: z.null().optional(),
   })
-  .refine((body) => body.title !== undefined || body.model !== undefined, {
-    message: "title or model is required",
+  .refine((body) => body.title !== undefined || body.model !== undefined || body.parentSessionId === null, {
+    message: "title, model or parentSessionId is required",
   });
 
 const messagePartSchema = z.object({ type: z.string() }).passthrough();
@@ -63,6 +64,8 @@ const chatBodySchema = z.object({
   model: modelIdSchema.optional(),
   clientTime: messageTimeSchema.optional().catch(undefined),
 });
+
+const forkBodySchema = z.object({ messageId: z.string().trim().min(1) });
 
 const titleSchema = z.object({
   title: z.string().describe("Short chat title, 5 words max, no quotes or emoji."),
@@ -145,6 +148,17 @@ interface TokenUsage {
   totalTokens?: number;
 }
 
+interface SessionSnapshot {
+  uuid: string;
+  title: string;
+  parentSessionId?: string | null;
+  model?: string | null;
+  messages: StoredMessage[];
+  createdAt: Date;
+  updatedAt: Date;
+  usage?: TokenUsage | null;
+}
+
 function getUserId(req: Request): string {
   const user = (req as Request & { user?: { id?: unknown; _id?: unknown } }).user;
   const id = user?.id ?? user?._id;
@@ -157,12 +171,23 @@ function iso(d: Date | string): string {
 
 /** Stored/streamed messages need a stable, non-empty id. */
 function normalizeMessages(messages: StoredMessage[]): StoredMessage[] {
+  const ids = messages.map((message) => (message.id ?? "").trim());
+  const reserved = new Set(ids);
   const seen = new Set<string>();
-  return messages.map((m) => {
-    const id = (m.id ?? "").trim();
-    const next = id && !seen.has(id) ? id : `m-${randomUUID()}`;
-    seen.add(next);
-    return { ...m, id: next };
+  return messages.map((message, index) => {
+    let id = ids[index];
+    if (!id || seen.has(id)) {
+      // Older responses can lack an ID. The chat view and fork request must
+      // resolve the same ID without rewriting the source transcript.
+      const hash = createHash("sha256")
+        .update(JSON.stringify([index, message.role, message.parts, message.metadata]))
+        .digest("hex");
+      id = `legacy-${hash}`;
+      while (reserved.has(id)) id += "-";
+      reserved.add(id);
+    }
+    seen.add(id);
+    return { ...message, id };
   });
 }
 
@@ -235,22 +260,69 @@ function forModel(messages: UIMessage[], maxImages: number): UIMessage[] {
   return out;
 }
 
-function toListItem(doc: {
-  uuid: string;
-  title: string;
-  messages: StoredMessage[];
-  updatedAt: Date;
-  createdAt: Date;
-}) {
+function forkTitle(title: string): string {
+  return `Fork: ${title}`.slice(0, 80).trimEnd();
+}
+
+/** Recover old forks only when the generated title and copied turns agree. */
+function recoverForkParents(docs: SessionSnapshot[]) {
+  const recovered = new Map<string, string>();
+  const messages = new Map(docs.map((doc) => [doc.uuid, normalizeMessages(doc.messages ?? [])]));
+  for (const child of docs) {
+    if (child.parentSessionId !== undefined || !child.title.startsWith("Fork: ")) continue;
+    const childMessages = messages.get(child.uuid)!;
+    let bestMatch = 0;
+    let parentId: string | undefined;
+    for (const parent of docs) {
+      if (parent.createdAt >= child.createdAt || forkTitle(parent.title) !== child.title) continue;
+      const parentMessages = messages.get(parent.uuid)!;
+      let sharedAnswer = 0;
+      for (const [index, message] of childMessages.entries()) {
+        const candidate = parentMessages[index];
+        if (candidate?.id !== message.id || candidate.role !== message.role) break;
+        if (message.role === "assistant" && index > 0) sharedAnswer = index + 1;
+      }
+      if (sharedAnswer === 0 || sharedAnswer < bestMatch) continue;
+      parentId = sharedAnswer > bestMatch ? parent.uuid : undefined;
+      bestMatch = sharedAnswer;
+    }
+    if (parentId) recovered.set(child.uuid, parentId);
+  }
+  return recovered;
+}
+
+function toListItem(doc: SessionSnapshot) {
   const messages = doc.messages ?? [];
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
   return {
     uuid: doc.uuid,
     title: doc.title,
+    parentSessionId: doc.parentSessionId ?? null,
     updatedAt: iso(doc.updatedAt),
     createdAt: iso(doc.createdAt),
     messageCount: messages.length,
     preview: lastUser ? messageText(lastUser).slice(0, 80) : "",
+  };
+}
+
+function toSessionDetail(doc: SessionSnapshot) {
+  return {
+    uuid: doc.uuid,
+    title: doc.title,
+    parentSessionId: doc.parentSessionId,
+    model: doc.model ?? null,
+    createdAt: iso(doc.createdAt),
+    updatedAt: iso(doc.updatedAt),
+    messages: normalizeMessages(doc.messages ?? []),
+    usage: doc.usage
+      ? {
+          model: doc.usage.model ?? "",
+          contextLength: doc.usage.contextLength ?? 0,
+          inputTokens: doc.usage.inputTokens ?? 0,
+          outputTokens: doc.usage.outputTokens ?? 0,
+          totalTokens: doc.usage.totalTokens ?? 0,
+        }
+      : null,
   };
 }
 
@@ -331,12 +403,14 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
     uuid: randomUUID(),
     userId,
     title: "New chat",
+    parentSessionId: null,
     model: await resolveModel(),
     messages: [],
   });
   return res.status(201).json({
     uuid: doc.uuid,
     title: doc.title,
+    parentSessionId: null,
     model: doc.model ?? null,
     messageCount: 0,
     preview: "",
@@ -345,39 +419,69 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
   });
 });
 
-router.get("/", requireAuth, async (req: Request, res: Response) => {
-  const userId = getUserId(req);
-  const docs = await ChatSession.find({ userId })
-    .sort({ updatedAt: -1 })
-    .limit(100)
-    .lean<
-      {
-        uuid: string;
-        title: string;
-        messages: StoredMessage[];
-        updatedAt: Date;
-        createdAt: Date;
-      }[]
-    >();
-  const sessions = docs.map(toListItem);
-  const connections = sessions.length
-    ? await Connection.find({
-        userId,
-        originSessionId: { $in: sessions.map((session) => session.uuid) },
-      })
-        .select("originSessionId name")
-        .lean<{ originSessionId: string; name: string }[]>()
-    : [];
-  const connectionNames = new Map(
-    connections.map((connection) => [connection.originSessionId, connection.name]),
-  );
+router.get("/", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = getUserId(req);
+    const docs = await ChatSession.find({ userId })
+      .sort({ updatedAt: -1 })
+      .limit(100)
+      .lean<SessionSnapshot[]>();
 
-  return res.json({
-    sessions: sessions.map((session) => ({
-      ...session,
-      connectionName: connectionNames.get(session.uuid) ?? null,
-    })),
-  });
+    // Keep old parents of recent forks visible even when they're outside the
+    // Recents limit. A deleted parent simply leaves its children at the top level.
+    const lookedUp = new Set(docs.map((doc) => doc.uuid));
+    let level = docs;
+    while (level.length > 0) {
+      const missing = new Set<string>();
+      for (const { parentSessionId } of level) {
+        if (parentSessionId && !lookedUp.has(parentSessionId)) missing.add(parentSessionId);
+      }
+      if (missing.size === 0) break;
+      for (const uuid of missing) lookedUp.add(uuid);
+      level = await ChatSession.find({ userId, uuid: { $in: [...missing] } })
+        .lean<SessionSnapshot[]>();
+      docs.push(...level);
+    }
+
+    if (docs.some((doc) => doc.parentSessionId === undefined && doc.title.startsWith("Fork: "))) {
+      const recovered = recoverForkParents(docs);
+      if (recovered.size > 0) {
+        await ChatSession.bulkWrite([...recovered].map(([uuid, parentSessionId]) => ({
+          updateOne: {
+            filter: { userId, uuid, parentSessionId: { $exists: false } },
+            update: { $set: { parentSessionId } },
+            timestamps: false,
+          },
+        })));
+        for (const doc of docs) {
+          const parentId = recovered.get(doc.uuid);
+          if (parentId) doc.parentSessionId = parentId;
+        }
+      }
+    }
+
+    const sessions = docs.map(toListItem);
+    const connections = sessions.length
+      ? await Connection.find({
+          userId,
+          originSessionId: { $in: sessions.map((session) => session.uuid) },
+        })
+          .select("originSessionId name")
+          .lean<{ originSessionId: string; name: string }[]>()
+      : [];
+    const connectionNames = new Map(
+      connections.map((connection) => [connection.originSessionId, connection.name]),
+    );
+
+    return res.json({
+      sessions: sessions.map((session) => ({
+        ...session,
+        connectionName: connectionNames.get(session.uuid) ?? null,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
 });
 
 router.get("/:uuid", requireAuth, async (req: Request, res: Response) => {
@@ -386,33 +490,43 @@ router.get("/:uuid", requireAuth, async (req: Request, res: Response) => {
   const doc = await ChatSession.findOne({
     uuid: parsed.data.uuid,
     userId: getUserId(req),
-  }).lean<{
-    uuid: string;
-    title: string;
-    model?: string | null;
-    messages: StoredMessage[];
-    createdAt: Date;
-    updatedAt: Date;
-    usage?: TokenUsage | null;
-  } | null>();
+  }).lean<SessionSnapshot | null>();
   if (!doc) return res.status(404).json({ error: "Session not found" });
-  return res.json({
-    uuid: doc.uuid,
-    title: doc.title,
-    model: doc.model ?? null,
-    createdAt: iso(doc.createdAt),
-    updatedAt: iso(doc.updatedAt),
-    messages: normalizeMessages(doc.messages ?? []),
-    usage: doc.usage
-      ? {
-          model: doc.usage.model ?? "",
-          contextLength: doc.usage.contextLength ?? 0,
-          inputTokens: doc.usage.inputTokens ?? 0,
-          outputTokens: doc.usage.outputTokens ?? 0,
-          totalTokens: doc.usage.totalTokens ?? 0,
-        }
-      : null,
-  });
+  return res.json(toSessionDetail(doc));
+});
+
+router.post("/:uuid/fork", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  const parsedParam = uuidParamSchema.safeParse(req.params);
+  if (!parsedParam.success) return res.status(400).json({ error: "Invalid session id" });
+  const parsedBody = forkBodySchema.safeParse(req.body);
+  if (!parsedBody.success) return res.status(400).json({ error: "Invalid message id" });
+
+  try {
+    const userId = getUserId(req);
+    const source = await ChatSession.findOne({
+      uuid: parsedParam.data.uuid,
+      userId,
+    }).lean<SessionSnapshot | null>();
+    if (!source) return res.status(404).json({ error: "Session not found" });
+
+    const messages = normalizeMessages(source.messages ?? []);
+    const answerIndex = messages.findIndex(
+      (message) => message.id === parsedBody.data.messageId && message.role === "assistant",
+    );
+    if (answerIndex === -1) return res.status(404).json({ error: "Agent answer not found" });
+
+    const fork = await ChatSession.create({
+      uuid: randomUUID(),
+      userId,
+      title: forkTitle(source.title),
+      parentSessionId: source.uuid,
+      model: source.model,
+      messages: messages.slice(0, answerIndex + 1),
+    });
+    return res.status(201).json(toSessionDetail(fork.toObject()));
+  } catch (err) {
+    return next(err);
+  }
 });
 
 router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
@@ -422,27 +536,24 @@ router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
   if (!parsedBody.success) {
     return res.status(400).json({ error: "Invalid request", details: parsedBody.error.flatten() });
   }
-  const update: { title?: string; model?: string } = {};
-  if (parsedBody.data.title !== undefined) update.title = parsedBody.data.title;
-  if (parsedBody.data.model !== undefined) {
-    try {
+  try {
+    if (parsedBody.data.model !== undefined) {
       await selectLanguageModel(parsedBody.data.model);
-      update.model = parsedBody.data.model;
-    } catch (err) {
-      if (err instanceof ModelSelectionError) {
-        return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
-      }
-      console.error("Couldn’t select chat model:", err);
-      return res.status(500).json({ error: "Couldn’t select chat model." });
     }
+    const doc = await ChatSession.findOneAndUpdate(
+      { uuid: parsedParam.data.uuid, userId: getUserId(req) },
+      { $set: parsedBody.data },
+      { new: true },
+    ).lean<Pick<SessionSnapshot, "uuid" | "title" | "model" | "parentSessionId"> | null>();
+    if (!doc) return res.status(404).json({ error: "Session not found" });
+    return res.json({ uuid: doc.uuid, title: doc.title, model: doc.model ?? null, parentSessionId: doc.parentSessionId });
+  } catch (err) {
+    if (err instanceof ModelSelectionError) {
+      return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
+    }
+    console.error("PATCH /api/sessions/:uuid failed:", err);
+    return res.status(500).json({ error: "Failed to update session" });
   }
-  const doc = await ChatSession.findOneAndUpdate(
-    { uuid: parsedParam.data.uuid, userId: getUserId(req) },
-    { $set: update },
-    { new: true },
-  ).lean<{ uuid: string; title: string; model?: string | null } | null>();
-  if (!doc) return res.status(404).json({ error: "Session not found" });
-  return res.json({ uuid: doc.uuid, title: doc.title, model: doc.model ?? null });
 });
 
 router.delete("/:uuid", requireAuth, async (req: Request, res: Response) => {
@@ -491,6 +602,7 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     userId: getUserId(req),
   });
   if (!session) return res.status(404).json({ error: "Session not found" });
+
   const timedMessages = timestampUserMessages(
     normalizeMessages(parsedBody.data.messages),
     (session.messages ?? []) as StoredMessage[],
@@ -552,6 +664,7 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
 
     const stream = result.pipeUIMessageStreamToResponse(res, {
       originalMessages: incoming,
+      generateMessageId: randomUUID,
       sendReasoning: true,
       onError: usingVenice ? veniceErrorMessage : undefined,
       // Attribute the streamed response to the model that generated it, so the

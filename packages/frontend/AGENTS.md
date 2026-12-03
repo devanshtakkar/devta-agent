@@ -6,6 +6,13 @@
 - Always use `pnpm` for installs, scripts, and lockfile updates (e.g. `pnpm --filter d-frontend ...`).
 - Do NOT use `npm` or `yarn`. `package-lock.json` and `yarn.lock` are gitignored; only the root `pnpm-lock.yaml` is tracked.
 
+## Local environment
+
+- Set `VITE_API_URL` in the gitignored `.env` to this checkout's backend URL
+  using the server's public IP and actual backend port. See the
+  [worktree guide](../../docs/agent-worktrees.md). MongoDB credentials belong
+  only in the backend environment.
+
 ## UI components (shadcn-managed)
 
 - ALWAYS check the shadcn component registry before creating a new component. Use the shadcn skill or the shadcn MCP server to search existing components (official and configured registries).

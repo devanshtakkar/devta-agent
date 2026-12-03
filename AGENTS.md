@@ -63,3 +63,12 @@ engaged → married (terminal: failed / ghosted).
    `pnpm --filter` commands or set `--workspace-concurrency=1` for recursive runs,
    e.g. `pnpm -r --workspace-concurrency=1 build`. Plain `pnpm build` at the
    root runs package builds in parallel, so use one of the serial options instead.
+5. On the dedicated dev server `u1VS2IxHrOEEIrLoeXOI`, agents may provision a
+   separate database for each worktree on the existing local `mongod` service
+   using the root-only MongoDB admin configuration. Follow
+   [the provisioning guide](docs/agent-worktrees.md#mongodb-on-u1vs2ixhroeirloexoi).
+   Do not copy `.env` or database credentials from the main checkout, and do not
+   start a second MongoDB instance.
+6. On `u1VS2IxHrOEEIrLoeXOI`, use the development `OPENROUTER_API_KEY` from
+   `/root/keys` for the worktree's gitignored `packages/backend/.env`. Read
+   only that entry and never print, log, or commit the key.

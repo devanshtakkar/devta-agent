@@ -7,6 +7,7 @@ import {
   connectionsKeys,
   createConnection,
   listConnections,
+  sessionsKeys,
   STAGE_LABELS,
   type Connection,
   type ConnectionDraft,
@@ -52,9 +53,11 @@ function Loading() {
 export function ConnectionDraftCard({
   part,
   sessionId,
+  canPromoteSession,
 }: {
   part: ConnectionToolPart;
   sessionId: string | null;
+  canPromoteSession: boolean;
 }) {
   if (part.state === "input-streaming") return <Loading />;
   if (part.state === "output-error") {
@@ -74,6 +77,7 @@ export function ConnectionDraftCard({
       toolCallId={part.toolCallId}
       draft={part.input}
       sessionId={sessionId}
+      canPromoteSession={canPromoteSession}
     />
   );
 }
@@ -122,10 +126,12 @@ function DraftForm({
   toolCallId,
   draft,
   sessionId,
+  canPromoteSession,
 }: {
   toolCallId: string;
   draft: Partial<ConnectionDraft>;
   sessionId: string | null;
+  canPromoteSession: boolean;
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(draft.name ?? "");
@@ -137,6 +143,7 @@ function DraftForm({
   const [metAt, setMetAt] = useState(draft.metAt ?? "");
   const [approachOpener, setApproachOpener] = useState(draft.approachOpener ?? "");
   const [summary, setSummary] = useState(draft.summary ?? "");
+  const [promoteOriginSession, setPromoteOriginSession] = useState(true);
   const [saved, setSaved] = useState<Connection | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
@@ -165,6 +172,7 @@ function DraftForm({
           : "First approach";
       return createConnection({
         originSessionId: sessionId ?? undefined,
+        promoteOriginSession: !isUpdate && canPromoteSession ? promoteOriginSession : undefined,
         name: name.trim(),
         stage,
         summary: cleanSummary || undefined,
@@ -186,6 +194,10 @@ function DraftForm({
     onSuccess: (conn) => {
       setSaved(conn);
       void queryClient.invalidateQueries({ queryKey: connectionsKeys.all });
+      if (sessionId) {
+        void queryClient.invalidateQueries({ queryKey: sessionsKeys.list });
+        void queryClient.invalidateQueries({ queryKey: sessionsKeys.detail(sessionId) });
+      }
     },
   });
 
@@ -193,7 +205,8 @@ function DraftForm({
   if (tracked) return <SavedCard connection={tracked} />;
 
   const isUpdate = !!sessionConnection;
-  const canSave = name.trim().length > 0 && !saveMutation.isPending;
+  const canSave = name.trim().length > 0 && !saveMutation.isPending &&
+    !(canPromoteSession && existingQuery.isPending);
 
   return (
     <Card>
@@ -276,6 +289,19 @@ function DraftForm({
             </Field>
           </div>
         </details>
+
+        {canPromoteSession && !isUpdate && !existingQuery.isPending && (
+          <label className="flex min-h-9 items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="accent-primary size-4 shrink-0"
+              checked={promoteOriginSession}
+              disabled={saveMutation.isPending}
+              onChange={(e) => setPromoteOriginSession(e.target.checked)}
+            />
+            Move chat to top level
+          </label>
+        )}
 
         {saveMutation.isError && (
           <p className="text-destructive text-xs">

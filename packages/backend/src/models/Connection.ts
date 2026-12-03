@@ -59,6 +59,8 @@ const connectionSchema = new Schema(
      * remembers which chat it came from.
      */
     originSessionId: { type: String, index: true },
+    /** Keep the original move choice so a failed move can be retried after save. */
+    promoteOriginSession: { type: Boolean },
     name: { type: String, required: true },
     stage: { type: String, enum: CONNECTION_STAGES, required: true, default: "approached" },
     summary: { type: String },
