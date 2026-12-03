@@ -1,11 +1,14 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import {
   BookmarkIcon,
   CalendarDaysIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   EllipsisVerticalIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
@@ -58,6 +61,49 @@ function timeAgo(iso: string): string {
   return new Date(iso).toLocaleDateString();
 }
 
+interface SessionBranch {
+  session: SessionListItem;
+  children: SessionBranch[];
+  latestActivity: string;
+  containsActiveChat: boolean;
+  depth: number;
+}
+
+function buildSessionTree(sessions: SessionListItem[], activeUuid: string | null) {
+  const branches = new Map<string, SessionBranch>();
+  for (const session of sessions) {
+    branches.set(session.uuid, {
+      session,
+      children: [],
+      latestActivity: session.updatedAt,
+      containsActiveChat: session.uuid === activeUuid,
+      depth: 0,
+    });
+  }
+  const roots: SessionBranch[] = [];
+  for (const branch of branches.values()) {
+    const parentId = branch.session.parentSessionId;
+    const parent = parentId ? branches.get(parentId) : undefined;
+    if (parent) parent.children.push(branch);
+    else roots.push(branch);
+  }
+
+  function sortBranches(siblings: SessionBranch[], depth: number) {
+    for (const branch of siblings) {
+      branch.depth = depth;
+      sortBranches(branch.children, depth + 1);
+      const latestChild = branch.children[0]?.latestActivity;
+      if (latestChild && latestChild > branch.latestActivity) branch.latestActivity = latestChild;
+      branch.containsActiveChat ||= branch.children.some((child) => child.containsActiveChat);
+    }
+    // A reply in a fork brings the whole conversation family into Recents.
+    siblings.sort((a, b) => b.latestActivity.localeCompare(a.latestActivity));
+  }
+
+  sortBranches(roots, 0);
+  return roots;
+}
+
 export function SessionDrawer({
   open,
   onOpenChange,
@@ -78,6 +124,7 @@ export function SessionDrawer({
   >(null);
   const [confirmText, setConfirmText] = useState("");
   const [savedApproachesExpanded, setSavedApproachesExpanded] = useState(false);
+  const [collapsedBranches, setCollapsedBranches] = useState(() => new Map<string, string | null>());
   const savedApproaches = useSavedApproaches();
   const savedGroups = useMemo(
     () => groupSavedApproaches(savedApproaches),
@@ -90,6 +137,10 @@ export function SessionDrawer({
     enabled: open,
     staleTime: 30_000,
   });
+  const sessionTree = useMemo(
+    () => buildSessionTree(listQuery.data ?? [], activeUuid),
+    [listQuery.data, activeUuid],
+  );
 
   function close() {
     setMenuUuid(null);
@@ -299,15 +350,21 @@ export function SessionDrawer({
               </p>
             )}
 
-            <ul>
-              {listQuery.data?.map((s) => {
+            <ul aria-label="Recent chats">
+              {sessionTree.map(function renderBranch(branch): ReactNode {
+                const { session: s, children, depth, containsActiveChat } = branch;
                 const isActive = s.uuid === activeUuid;
                 const isEditing = editingUuid === s.uuid;
                 const isMenuOpen = menuUuid === s.uuid;
                 const isConfirming = confirmDelete === s.uuid;
-                return (
-                  <li
-                    key={s.uuid}
+                const hasForks = children.length > 0;
+                // Reveal a newly opened descendant, while still allowing its
+                // branch to be collapsed explicitly from the current chat.
+                const forksOpen = !collapsedBranches.has(s.uuid) ||
+                  (containsActiveChat && !isActive && collapsedBranches.get(s.uuid) !== activeUuid);
+                const row = (
+                  <div
+                    key={`row-${s.uuid}`}
                     className={`border-border/50 border-b border-l-[3px] transition-colors ${
                       isActive
                         ? "border-l-primary bg-primary/10"
@@ -352,13 +409,28 @@ export function SessionDrawer({
                     ) : (
                       <>
                         <div className="flex items-stretch">
+                          {hasForks && (
+                            <Collapsible.Trigger
+                              render={<Button size="icon" variant="ghost" />}
+                              className="ms-2 self-center"
+                              aria-label={`${forksOpen ? "Collapse" : "Expand"} forks for ${s.title}`}
+                            >
+                              {forksOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                            </Collapsible.Trigger>
+                          )}
                           <Link
                             to="/s/$sessionId"
                             params={{ sessionId: s.uuid }}
                             onClick={close}
-                            className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3"
+                            aria-current={isActive ? "page" : undefined}
+                            className={cn(
+                              "flex min-w-0 flex-1 items-center gap-3 pe-4 py-3",
+                              hasForks ? "ps-2" : "ps-4",
+                            )}
                           >
-                            <MessageSquareIcon className="text-muted-foreground size-5 shrink-0" />
+                            {!hasForks && (
+                              <MessageSquareIcon className="text-muted-foreground size-5 shrink-0" />
+                            )}
                             <span className="min-w-0 flex-1">
                               <span className="flex min-w-0 items-center gap-2">
                                 <span className="truncate text-[15px] font-medium">
@@ -440,7 +512,30 @@ export function SessionDrawer({
                         )}
                       </>
                     )}
-                  </li>
+                  </div>
+                );
+                if (!hasForks) return <li key={s.uuid}>{row}</li>;
+
+                return (
+                  <Collapsible.Root
+                    key={s.uuid}
+                    render={<li />}
+                    open={forksOpen}
+                    onOpenChange={(expanded) => setCollapsedBranches((current) => {
+                      const next = new Map(current);
+                      if (expanded) next.delete(s.uuid);
+                      else next.set(s.uuid, activeUuid);
+                      return next;
+                    })}
+                  >
+                    {row}
+                    <Collapsible.Panel
+                      render={<ul />}
+                      className={depth < 4 ? "border-border ms-4 border-s" : undefined}
+                    >
+                      {children.map(renderBranch)}
+                    </Collapsible.Panel>
+                  </Collapsible.Root>
                 );
               })}
             </ul>

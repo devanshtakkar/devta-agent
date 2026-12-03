@@ -60,6 +60,26 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
     updatedAt: new Date("2026-01-01T03:00:00Z"),
   }).toObject();
   const sessions = [source];
+  context.mock.method(ChatSession.collection, "find", (filter, options) => ({
+    toArray: async () => {
+      const visible = sessions.filter((doc) =>
+        doc.userId === filter.userId && (!filter.uuid || filter.uuid.$in.includes(doc.uuid)),
+      );
+      // Simulate a full Recents list that no longer includes the original chat.
+      const recent = options.limit ? visible.filter((doc) => doc.uuid !== uuid) : visible;
+      return recent.map((doc) => BSON.deserialize(BSON.serialize(doc)));
+    },
+  }));
+  context.mock.method(ChatSession.collection, "bulkWrite", async (writes) => {
+    for (const { updateOne } of writes) {
+      const { filter, update } = updateOne;
+      const doc = sessions.find((doc) =>
+        doc.userId === filter.userId && doc.uuid === filter.uuid && doc.parentSessionId === undefined,
+      );
+      Object.assign(doc, update.$set);
+    }
+    return { modifiedCount: writes.length };
+  });
   context.mock.method(ChatSession.collection, "findOne", async (filter) => {
     const doc = sessions.find((doc) => doc.uuid === filter.uuid && doc.userId === filter.userId);
     return doc ? BSON.deserialize(BSON.serialize(doc)) : null;
@@ -74,6 +94,7 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
     return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
   });
   context.mock.method(Connection.collection, "findOne", async () => null);
+  context.mock.method(Connection.collection, "find", () => ({ toArray: async () => [] }));
   context.mock.method(globalThis, "fetch", async (url) => {
     if (String(url).endsWith("/models")) return Response.json({ data: [] });
     assert.match(String(url), /\/chat\/completions$/);
@@ -131,6 +152,7 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
   const fork = await result.json();
   assert.notEqual(fork.uuid, uuid);
   assert.equal(fork.title, "Fork: Original chat");
+  assert.equal(fork.parentSessionId, uuid);
   assert.equal(fork.model, model);
   assert.equal(fork.usage, null);
   assert.deepEqual(fork.messages, original.messages.slice(0, 2));
@@ -147,9 +169,37 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
   const nestedResult = await request(`${fork.uuid}/fork`, { messageId });
   assert.equal(nestedResult.status, 201);
   const nested = await nestedResult.json();
+  assert.equal(nested.parentSessionId, fork.uuid);
   assert.deepEqual(nested.messages.slice(0, 2), fork.messages);
   assert.equal(nested.messages.at(-2).id, followup.id);
   assert.equal(nested.messages.at(-1).id, messageId);
   assert.ok(nested.messages.at(-1).parts.some((part: { text?: string }) => part.text === "Reply in the new chat."));
   assert.deepEqual(await (await request(uuid)).json(), original);
+
+  const legacy = new ChatSession({
+    uuid: randomUUID(),
+    title: "Fork: Original chat",
+    userId,
+    messages: original.messages.slice(0, 2),
+    createdAt: new Date("2026-01-02T03:00:00Z"),
+    updatedAt: new Date("2026-01-02T03:00:00Z"),
+  }).toObject();
+  const unrelated = new ChatSession({
+    uuid: randomUUID(),
+    title: legacy.title,
+    userId,
+    messages: history.slice(2),
+    createdAt: legacy.createdAt,
+    updatedAt: legacy.updatedAt,
+  }).toObject();
+  sessions.push(legacy, unrelated);
+
+  const list = (await (await request("")).json()).sessions;
+  assert.equal(list.find((s: { uuid: string }) => s.uuid === fork.uuid).parentSessionId, uuid);
+  assert.equal(list.find((s: { uuid: string }) => s.uuid === nested.uuid).parentSessionId, fork.uuid);
+  assert.ok(list.some((s: { uuid: string }) => s.uuid === uuid), "includes an ancestor outside Recents");
+  assert.equal(list.find((s: { uuid: string }) => s.uuid === unrelated.uuid).parentSessionId, null);
+  assert.equal((await (await request(legacy.uuid)).json()).parentSessionId, uuid, "recovery is persisted");
+  userId = "other-user";
+  assert.deepEqual((await (await request("")).json()).sessions, []);
 });

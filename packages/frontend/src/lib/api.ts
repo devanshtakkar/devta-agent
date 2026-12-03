@@ -259,6 +259,7 @@ export interface SaveSavedApproachBody {
 export interface SessionListItem {
   uuid: string;
   title: string;
+  parentSessionId?: string | null;
   connectionName?: string | null;
   model?: string | null;
   updatedAt: string;
@@ -278,6 +279,7 @@ export interface TokenUsage {
 export interface ChatSessionDetail {
   uuid: string;
   title: string;
+  parentSessionId?: string | null;
   model?: string | null;
   createdAt: string;
   updatedAt: string;
