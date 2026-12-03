@@ -353,6 +353,7 @@ export function SessionDrawer({
             <ul aria-label="Recent chats">
               {sessionTree.map(function renderBranch(branch): ReactNode {
                 const { session: s, children, depth, containsActiveChat } = branch;
+                const isFork = Boolean(s.parentSessionId);
                 const isActive = s.uuid === activeUuid;
                 const isEditing = editingUuid === s.uuid;
                 const isMenuOpen = menuUuid === s.uuid;
@@ -365,16 +366,18 @@ export function SessionDrawer({
                 const row = (
                   <div
                     key={`row-${s.uuid}`}
-                    className={`border-border/50 border-b border-l-[3px] transition-colors ${
+                    className={cn(
+                      "transition-colors",
+                      isFork ? "me-1 rounded-lg" : "border-border/50 border-b border-l-[3px]",
                       isActive
                         ? "border-l-primary bg-primary/10"
                         : isMenuOpen
                           ? "border-l-transparent bg-muted/50"
-                          : "border-l-transparent"
-                    }`}
+                          : "border-l-transparent",
+                    )}
                   >
                     {isEditing ? (
-                      <div className="flex items-center gap-2 px-4 py-3">
+                      <div className={cn("flex items-center gap-2 px-4", isFork ? "py-1.5" : "py-3")}>
                         <input
                           // eslint-disable-next-line jsx-a11y/no-autofocus -- explicit user action
                           autoFocus
@@ -411,8 +414,8 @@ export function SessionDrawer({
                         <div className="flex items-stretch">
                           {hasForks && (
                             <Collapsible.Trigger
-                              render={<Button size="icon" variant="ghost" />}
-                              className="ms-2 self-center"
+                              render={<Button size={isFork ? "icon-sm" : "icon"} variant="ghost" />}
+                              className={cn("self-center", isFork ? "ms-1" : "ms-2")}
                               aria-label={`${forksOpen ? "Collapse" : "Expand"} forks for ${s.title}`}
                             >
                               {forksOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
@@ -424,35 +427,43 @@ export function SessionDrawer({
                             onClick={close}
                             aria-current={isActive ? "page" : undefined}
                             className={cn(
-                              "flex min-w-0 flex-1 items-center gap-3 pe-4 py-3",
-                              hasForks ? "ps-2" : "ps-4",
+                              "flex min-w-0 flex-1 items-center",
+                              isFork
+                                ? cn("min-h-10 pe-2", !hasForks && "ps-9")
+                                : cn("gap-3 pe-4 py-3", hasForks ? "ps-2" : "ps-4"),
                             )}
                           >
-                            {!hasForks && (
+                            {!isFork && !hasForks && (
                               <MessageSquareIcon className="text-muted-foreground size-5 shrink-0" />
                             )}
-                            <span className="min-w-0 flex-1">
-                              <span className="flex min-w-0 items-center gap-2">
-                                <span className="truncate text-[15px] font-medium">
-                                  {s.title}
+                            {isFork ? (
+                              <span className="min-w-0 truncate text-sm" title={s.title}>
+                                {s.title}
+                              </span>
+                            ) : (
+                              <span className="min-w-0 flex-1">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="truncate text-[15px] font-medium">
+                                    {s.title}
+                                  </span>
+                                  {s.connectionName && (
+                                    <Badge
+                                      variant="secondary"
+                                      className="max-w-32 truncate"
+                                    >
+                                      {s.connectionName}
+                                    </Badge>
+                                  )}
                                 </span>
-                                {s.connectionName && (
-                                  <Badge
-                                    variant="secondary"
-                                    className="max-w-32 truncate"
-                                  >
-                                    {s.connectionName}
-                                  </Badge>
-                                )}
+                                <span className="text-muted-foreground mt-0.5 block truncate text-xs">
+                                  {s.messageCount === 0
+                                    ? "No messages yet"
+                                    : s.preview || `${s.messageCount} messages`}
+                                  {" · "}
+                                  {timeAgo(s.updatedAt)}
+                                </span>
                               </span>
-                              <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-                                {s.messageCount === 0
-                                  ? "No messages yet"
-                                  : s.preview || `${s.messageCount} messages`}
-                                {" · "}
-                                {timeAgo(s.updatedAt)}
-                              </span>
-                            </span>
+                            )}
                           </Link>
                           <div className="flex items-center pr-2">
                             <Button
