@@ -297,10 +297,21 @@ export interface ModelInfo {
   contextLength: number;
 }
 
-/** Models offered in the picker + the default used for new chats. */
-export interface ModelSettings {
+export interface ModelSelection {
   models: string[];
   defaultModel: string;
+  smallModel?: string | null;
+}
+
+export interface ModelSettings extends ModelSelection {
+  smallModel: string | null;
+  veniceEnabled: boolean;
+}
+
+export interface VeniceCatalogModel {
+  model: string;
+  name: string;
+  supportsVision: boolean;
 }
 
 export const sessionsKeys = {
@@ -312,6 +323,7 @@ export const sessionsKeys = {
 export const modelsKeys = {
   current: ["models", "current"] as const,
   settings: ["models", "settings"] as const,
+  venice: ["models", "venice"] as const,
 };
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -437,7 +449,11 @@ export function getModelSettings() {
   return apiFetch<ModelSettings>("/api/models");
 }
 
-export function saveModelSettings(settings: ModelSettings) {
+export function getVeniceModels() {
+  return apiFetch<{ models: VeniceCatalogModel[] }>("/api/models/venice").then(({ models }) => models);
+}
+
+export function saveModelSettings(settings: ModelSelection) {
   return apiFetch<ModelSettings>("/api/models", {
     method: "PUT",
     body: JSON.stringify(settings),

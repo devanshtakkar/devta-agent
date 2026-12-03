@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { requireAuth } from "../auth.js";
-import { getConfig, isConfigKey, setConfig } from "../services/config.js";
+import { isConfigKey } from "../services/config.js";
+import { getLegacyModelConfig, setLegacyModelConfig } from "../services/model-info.js";
 
 const router: Router = Router();
 
@@ -15,7 +16,7 @@ router.get("/:key", requireAuth, async (req: Request, res: Response) => {
     return res.status(404).json({ error: "Unknown config key" });
   }
   try {
-    const value = await getConfig(key);
+    const value = await getLegacyModelConfig(key);
     return res.json({ key, value });
   } catch (err) {
     console.error(`GET /api/config/${key} failed:`, err);
@@ -35,7 +36,7 @@ router.put("/:key", requireAuth, async (req: Request, res: Response) => {
       .json({ error: "Invalid request", details: parsed.error.flatten() });
   }
   try {
-    const value = await setConfig(key, parsed.data.value);
+    const value = await setLegacyModelConfig(key, parsed.data.value);
     return res.json({ key, value });
   } catch (err) {
     console.error(`PUT /api/config/${key} failed:`, err);

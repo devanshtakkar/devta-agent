@@ -1,15 +1,20 @@
 import { useState } from "react";
+import { Combobox } from "@base-ui/react/combobox";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon, CheckIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { queryClient } from "@/lib/query-client";
 import {
   getBrowserTimeZone,
   getModelSettings,
+  getVeniceModels,
   modelsKeys,
   saveModelSettings,
-  type ModelSettings,
+  type ModelSelection,
+  type VeniceCatalogModel,
 } from "@/lib/api";
+import { ApiError } from "@/lib/api-error";
+import { modelAttribution, modelLabel } from "@/lib/model-label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +24,17 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 
 export const Route = createFileRoute("/settings")({
@@ -33,23 +48,22 @@ export const Route = createFileRoute("/settings")({
   component: SettingsView,
 });
 
-/** Mirrors the API check: `vendor/model`, optional `~` prefix, no whitespace. */
-function isValidModelId(value: string): boolean {
-  const id = value.trim();
-  return (
-    id.length > 0 &&
-    id.length <= 160 &&
-    !/\s/.test(id) &&
-    /^~?[^\s/]+\/[^\s]+$/.test(id)
-  );
-}
+const providers = [
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "venice", label: "Venice" },
+] as const;
+
+const AUTOMATIC_SMALL_MODEL = "automatic";
 
 function SettingsView() {
   const initial = Route.useLoaderData();
   const router = useRouter();
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState("");
+  const [veniceDraft, setVeniceDraft] = useState<string | null>(null);
+  const [provider, setProvider] = useState<"openrouter" | "venice">("openrouter");
   const [formError, setFormError] = useState<string | undefined>();
+  const { contains } = Combobox.useFilter();
   const timeZone = getBrowserTimeZone();
 
   const settingsQuery = useQuery({
@@ -58,6 +72,15 @@ function SettingsView() {
     initialData: initial ?? undefined,
   });
   const settings = settingsQuery.data;
+  const addingVenice = settings?.veniceEnabled === true && provider === "venice";
+  const catalogQuery = useQuery({
+    queryKey: modelsKeys.venice,
+    queryFn: getVeniceModels,
+    enabled: addingVenice,
+    staleTime: 5 * 60_000,
+  });
+  const veniceOptions = catalogQuery.data?.filter(({ model }) => !settings?.models.includes(model)) ?? [];
+  const selectedVenice = veniceOptions.find(({ model }) => model === veniceDraft);
 
   const saveMutation = useMutation({
     mutationFn: saveModelSettings,
@@ -67,14 +90,20 @@ function SettingsView() {
     },
   });
 
-  function persist(next: ModelSettings) {
+  const smallModelOptions = [
+    { value: AUTOMATIC_SMALL_MODEL, label: "Automatic" },
+    ...(settings?.models ?? []).map((value) => ({ value, label: modelAttribution(value) })),
+  ];
+
+  function persist(next: ModelSelection) {
     saveMutation.mutate(next);
   }
 
   function addModel() {
     if (!settings) return;
-    const id = draft.trim();
-    if (!isValidModelId(id)) {
+    const id = addingVenice ? selectedVenice?.model : draft.trim();
+    if (!id) return;
+    if (!addingVenice && (id.length > 160 || !/^~?[^\s/]+\/[^\s]+$/.test(id))) {
       setFormError("Use an OpenRouter model id like vendor/model.");
       return;
     }
@@ -83,10 +112,14 @@ function SettingsView() {
       return;
     }
     setFormError(undefined);
-    setDraft("");
-    persist({
+    saveMutation.mutate({
       models: [...settings.models, id],
       defaultModel: settings.defaultModel,
+    }, {
+      onSuccess: () => {
+        if (addingVenice) setVeniceDraft(null);
+        else setDraft("");
+      },
     });
   }
 
@@ -157,46 +190,199 @@ function SettingsView() {
         <div className="flex flex-col gap-4 pb-4">
           <Card size="sm">
             <CardHeader>
+              <CardTitle>Small model</CardTitle>
+              <CardDescription>
+                Used for quick tasks like chat titles and scenario names. Choose
+                a saved OpenRouter or Venice model, or leave it on Automatic.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Select
+                items={smallModelOptions}
+                value={settings.smallModel ?? AUTOMATIC_SMALL_MODEL}
+                disabled={saveMutation.isPending}
+                onValueChange={(value) => {
+                  if (value === null) return;
+                  persist({
+                    models: settings.models,
+                    defaultModel: settings.defaultModel,
+                    smallModel: value === AUTOMATIC_SMALL_MODEL ? null : value,
+                  });
+                }}
+              >
+                <SelectTrigger aria-label="Small model" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {smallModelOptions.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {saveMutation.isError && saveMutation.variables.smallModel !== undefined && (
+                <FieldError className="mt-2" role="alert">
+                  {settingsErrorMessage(saveMutation.error)}
+                </FieldError>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card size="sm">
+            <CardHeader>
               <CardTitle>Add a model</CardTitle>
               <CardDescription>
-                Paste a model id from openrouter.ai/models.
+                {addingVenice
+                  ? "Choose a Venice model that supports Devta’s coaching tools."
+                  : "Paste a model ID from openrouter.ai/models."}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <form
-                className="flex items-center gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
                   addModel();
                 }}
               >
-                <Input
-                  value={draft}
-                  onChange={(e) => {
-                    setDraft(e.target.value);
-                    setFormError(undefined);
-                  }}
-                  placeholder="anthropic/claude-sonnet-4.5"
-                  aria-label="OpenRouter model id"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                />
-                <Button
-                  type="submit"
-                  disabled={!draft.trim() || saveMutation.isPending}
-                >
-                  <PlusIcon data-icon="inline-start" />
-                  Add
-                </Button>
+                <FieldGroup className="gap-2">
+                  {settings.veniceEnabled && (
+                    <Field>
+                      <Select
+                        items={providers}
+                        value={provider}
+                        disabled={saveMutation.isPending}
+                        onValueChange={(value) => {
+                          if (value) setProvider(value);
+                          setFormError(undefined);
+                          saveMutation.reset();
+                        }}
+                      >
+                        <SelectTrigger aria-label="Model provider" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {providers.map(({ value, label }) => (
+                              <SelectItem key={value} value={value}>{label}</SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+                  <Field orientation="horizontal" data-invalid={Boolean(formError)}>
+                    {addingVenice ? (
+                      <Combobox.Root
+                        items={veniceOptions}
+                        value={selectedVenice ?? null}
+                        onValueChange={(item) => setVeniceDraft(item?.model ?? null)}
+                        itemToStringLabel={(item) => item.name}
+                        filter={(item, query) => contains(item.name, query) || contains(item.model, query)}
+                        disabled={!veniceOptions.length || saveMutation.isPending}
+                        autoHighlight
+                      >
+                        <Combobox.Trigger
+                          aria-label="Venice model"
+                          render={<Button type="button" variant="secondary" className="min-w-0 flex-1 justify-between" />}
+                        >
+                          <span className="truncate">
+                            <Combobox.Value placeholder={catalogQuery.isPending ? "Loading models…" : "Choose a Venice model"} />
+                          </span>
+                          <ChevronDownIcon data-icon="inline-end" />
+                        </Combobox.Trigger>
+                        <Combobox.Portal>
+                          <Combobox.Positioner
+                            align="start"
+                            sideOffset={4}
+                            collisionPadding={{ top: 64, right: 8, bottom: 8, left: 8 }}
+                          >
+                            <Combobox.Popup
+                              aria-label="Choose a Venice model"
+                              className="flex max-h-[min(22rem,var(--available-height))] w-[min(max(var(--anchor-width),16rem),var(--available-width))] flex-col overflow-hidden rounded-3xl border bg-popover text-popover-foreground shadow-lg"
+                            >
+                              <div className="shrink-0 p-2">
+                                <InputGroup>
+                                  <Combobox.Input
+                                    render={<InputGroupInput />}
+                                    aria-label="Search Venice models"
+                                    placeholder="Search name or ID"
+                                    autoCapitalize="off"
+                                    autoCorrect="off"
+                                    spellCheck={false}
+                                  />
+                                  <InputGroupAddon><SearchIcon /></InputGroupAddon>
+                                </InputGroup>
+                              </div>
+                              <Combobox.Empty className="px-3 pb-3 text-sm text-muted-foreground empty:hidden">
+                                No matching models.
+                              </Combobox.Empty>
+                              <Combobox.List className="min-h-0 overflow-y-auto overscroll-contain px-1 pb-1 empty:p-0">
+                                {(item: VeniceCatalogModel) => (
+                                  <Combobox.Item
+                                    key={item.model}
+                                    value={item}
+                                    className="flex cursor-default items-center gap-2 rounded-xl px-3 py-2 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                                  >
+                                    <span className="flex min-w-0 flex-1 flex-col">
+                                      <span className="truncate">{item.name}</span>
+                                      <span className="text-muted-foreground text-xs">
+                                        {item.supportsVision ? "Supports screenshots" : "Text only"}
+                                      </span>
+                                    </span>
+                                    <Combobox.ItemIndicator>
+                                      <CheckIcon className="size-4" />
+                                    </Combobox.ItemIndicator>
+                                  </Combobox.Item>
+                                )}
+                              </Combobox.List>
+                            </Combobox.Popup>
+                          </Combobox.Positioner>
+                        </Combobox.Portal>
+                      </Combobox.Root>
+                    ) : (
+                      <Input
+                        value={draft}
+                        onChange={(e) => {
+                          setDraft(e.target.value);
+                          setFormError(undefined);
+                        }}
+                        placeholder="anthropic/claude-sonnet-4.5"
+                        aria-label="OpenRouter model ID"
+                        aria-invalid={Boolean(formError)}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                      />
+                    )}
+                    <Button
+                      type="submit"
+                      disabled={(addingVenice ? !selectedVenice : !draft.trim()) || saveMutation.isPending}
+                    >
+                      <PlusIcon data-icon="inline-start" />
+                      Add
+                    </Button>
+                  </Field>
+                </FieldGroup>
               </form>
-              {formError && (
-                <p className="text-destructive mt-2 text-xs">{formError}</p>
+              {addingVenice && catalogQuery.isError && (
+                <div className="mt-2 flex items-center gap-2">
+                  <FieldError>Couldn’t load Venice models.</FieldError>
+                  <Button size="xs" variant="outline" onClick={() => void catalogQuery.refetch()}>
+                    Retry
+                  </Button>
+                </div>
               )}
-              {saveMutation.isError && (
-                <p className="text-destructive mt-2 text-xs">
-                  Couldn&apos;t save — check the model id and try again.
+              {addingVenice && catalogQuery.isSuccess && veniceOptions.length === 0 && (
+                <p className="text-muted-foreground mt-2 text-xs">
+                  No more compatible Venice models are available.
                 </p>
+              )}
+              {formError && <FieldError className="mt-2">{formError}</FieldError>}
+              {saveMutation.isError && saveMutation.variables.smallModel === undefined && (
+                <FieldError className="mt-2">
+                  {settingsErrorMessage(saveMutation.error)}
+                </FieldError>
               )}
             </CardContent>
           </Card>
@@ -212,13 +398,15 @@ function SettingsView() {
             <CardContent className="flex flex-col gap-2">
               {settings.models.map((id) => {
                 const isDefault = id === settings.defaultModel;
+                const model = modelLabel(id);
                 return (
                   <div
                     key={id}
                     className="border-border flex items-center gap-2 rounded-2xl border px-3 py-2"
                   >
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                      {id}
+                    <span className="flex min-w-0 flex-1 flex-col" title={modelAttribution(id)}>
+                      <span className="truncate text-sm font-medium">{model.id}</span>
+                      <span className="text-muted-foreground text-xs">{model.provider}</span>
                     </span>
                     {isDefault ? (
                       <Badge className="shrink-0 gap-1">
@@ -262,4 +450,12 @@ function SettingsView() {
       )}
     </div>
   );
+}
+
+function settingsErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const body = error.body as { error?: unknown } | null | undefined;
+    if (typeof body?.error === "string") return body.error;
+  }
+  return "Couldn’t save model settings. Try again.";
 }

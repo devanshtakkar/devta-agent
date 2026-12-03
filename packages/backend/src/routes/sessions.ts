@@ -8,14 +8,19 @@ import {
   streamText,
   type UIMessage,
 } from "ai";
-import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { z } from "zod";
 import { requireAuth } from "../auth.js";
-import { env } from "../env.js";
+import {
+  isVeniceModel,
+  modelIdSchema,
+  ModelSelectionError,
+  selectLanguageModel,
+  veniceErrorMessage,
+} from "../ai/model-provider.js";
 import {
   getContextLength,
-  isValidModelId,
   resolveModel,
+  resolveSmallModel,
 } from "../services/model-info.js";
 import { SYSTEM_PROMPT, chatTools } from "../ai/coach.js";
 import {
@@ -33,13 +38,6 @@ const uuidParamSchema = z.object({ uuid: z.string().uuid("invalid session id") }
 
 /** Typed override required to delete a chat that is linked to a connection. */
 const DELETE_CONFIRMATION = "CONFIRM";
-
-const modelIdSchema = z
-  .string()
-  .trim()
-  .min(1, "model is required")
-  .max(160)
-  .refine(isValidModelId, "invalid model id");
 
 const patchBodySchema = z
   .object({
@@ -226,11 +224,13 @@ function toStoredMessage(message: UIMessage): StoredMessage {
  * Only the images from the most recent message with attachments are sent as
  * image context. Older images stay in history but are stripped from the prompt.
  */
-function forModel(messages: UIMessage[]): UIMessage[] {
+function forModel(messages: UIMessage[], maxImages: number): UIMessage[] {
   let lastImageIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if ((messages[i].parts ?? []).some(isImagePart)) {
-      lastImageIndex = i;
+    const count = (messages[i].parts ?? []).filter(isImagePart).length;
+    if (count > 0) {
+      // Older screenshots can stay in history when switching to a text-only model.
+      if (count <= maxImages) lastImageIndex = i;
       break;
     }
   }
@@ -327,16 +327,22 @@ function toSessionDetail(doc: SessionSnapshot) {
 }
 
 /** Fire-and-forget AI title for the first message; never throws. */
-function refreshTitleIfDefault(sessionId: unknown, situation: string, modelId: string) {
+function refreshTitleIfDefault(
+  sessionId: unknown,
+  situation: string,
+  chatModel: string,
+) {
   void (async () => {
+    let modelId = chatModel;
     try {
       const session = await ChatSession.findById(sessionId).lean<{
         title: string;
       } | null>();
       if (!session || session.title !== "New chat") return;
-      const openrouter = createOpenRouter({ apiKey: env.OPENROUTER_API_KEY });
+      modelId = await resolveSmallModel(chatModel);
+      const { languageModel } = await selectLanguageModel(modelId);
       const { object } = await generateObject({
-        model: openrouter(modelId),
+        model: languageModel,
         schema: titleSchema,
         system:
           "Generate a very short chat title (5 words max, plain text, no quotes, no emoji) summarising the user's request.",
@@ -349,7 +355,8 @@ function refreshTitleIfDefault(sessionId: unknown, situation: string, modelId: s
         { $set: { title } },
       );
     } catch (err) {
-      console.error("AI title generation failed:", err);
+      if (isVeniceModel(modelId)) veniceErrorMessage(err);
+      else console.error("AI title generation failed:", err);
     }
   })();
 }
@@ -530,6 +537,9 @@ router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
     return res.status(400).json({ error: "Invalid request", details: parsedBody.error.flatten() });
   }
   try {
+    if (parsedBody.data.model !== undefined) {
+      await selectLanguageModel(parsedBody.data.model);
+    }
     const doc = await ChatSession.findOneAndUpdate(
       { uuid: parsedParam.data.uuid, userId: getUserId(req) },
       { $set: parsedBody.data },
@@ -538,6 +548,9 @@ router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
     if (!doc) return res.status(404).json({ error: "Session not found" });
     return res.json({ uuid: doc.uuid, title: doc.title, model: doc.model ?? null, parentSessionId: doc.parentSessionId });
   } catch (err) {
+    if (err instanceof ModelSelectionError) {
+      return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
+    }
     console.error("PATCH /api/sessions/:uuid failed:", err);
     return res.status(500).json({ error: "Failed to update session" });
   }
@@ -601,12 +614,7 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
   // The picker's choice wins; otherwise the session's model, then the default.
   const modelId =
     parsedBody.data.model ?? session.model ?? (await resolveModel());
-  if (session.model !== modelId) {
-    await ChatSession.updateOne(
-      { _id: session._id },
-      { $set: { model: modelId } },
-    );
-  }
+  const usingVenice = isVeniceModel(modelId);
 
   const oversizedImage = incoming.some((m) =>
     (m.parts ?? []).some((p) => isImagePart(p) && imageBytes(p) > MAX_IMAGE_BYTES),
@@ -618,11 +626,19 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
   }
 
   try {
-    const openrouter = createOpenRouter({ apiKey: env.OPENROUTER_API_KEY });
+    const lastUser = [...incoming].reverse().find((message) => message.role === "user");
+    const imageCount = lastUser?.parts.filter(isImagePart).length ?? 0;
+    const { languageModel, maxImages } = await selectLanguageModel(modelId, imageCount);
     const connectionContext = await buildConnectionContext(getUserId(req), session.uuid);
     const timeline = messageTimeline(timedMessages, receivedAt, parsedBody.data.clientTime);
+    if (session.model !== modelId) {
+      await ChatSession.updateOne(
+        { _id: session._id },
+        { $set: { model: modelId } },
+      );
+    }
     const result = streamText({
-      model: openrouter(modelId),
+      model: languageModel,
       system: `${SYSTEM_PROMPT}\n\nMessage timeline:\n${timeline}${connectionContext ? `\n\n${connectionContext}` : ""}`,
       tools: { ...chatTools, ...connectionHistoryTools(getUserId(req), session.uuid) },
       // Allow a history lookup and a coaching response, but stop after any UI proposal.
@@ -642,18 +658,20 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
             : intent === "capture"
               ? { type: "tool", toolName: "proposeConnection" }
               : "auto",
-      messages: convertToModelMessages(forModel(withoutConnectionHistory(incoming))),
-      providerOptions: { openrouter: { reasoning: { enabled: true } } },
+      messages: convertToModelMessages(forModel(withoutConnectionHistory(incoming), maxImages)),
+      providerOptions: usingVenice ? undefined : { openrouter: { reasoning: { enabled: true } } },
     });
 
-    result.pipeUIMessageStreamToResponse(res, {
+    const stream = result.pipeUIMessageStreamToResponse(res, {
       originalMessages: incoming,
       generateMessageId: randomUUID,
       sendReasoning: true,
+      onError: usingVenice ? veniceErrorMessage : undefined,
       // Attribute the streamed response to the model that generated it, so the
       // UI can label the message (and reloads keep the label).
       messageMetadata: () => ({ model: modelId }),
-      onFinish: async ({ messages }) => {
+      onFinish: async ({ messages, outcome }) => {
+        if (outcome.status === "failed") return;
         try {
           const tagged = messages.map((m, i) =>
             i === messages.length - 1 && m.role === "assistant"
@@ -683,14 +701,19 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     });
 
     if (isFirstUserMessage) {
-      const first = incoming.find((m) => m.role === "user");
-      const text = first ? messageText(toStoredMessage(first)) : "";
+      const firstUser = incoming.find((message) => message.role === "user");
+      const text = firstUser ? messageText(toStoredMessage(firstUser)) : "";
       if (text) refreshTitleIfDefault(session._id, text, modelId);
     }
+    await stream;
   } catch (err) {
-    console.error("POST /api/sessions/:uuid/chat failed:", err);
+    if (err instanceof ModelSelectionError && !res.headersSent) {
+      return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
+    }
+    const message = usingVenice ? veniceErrorMessage(err) : "AI request failed";
+    if (!usingVenice) console.error("POST /api/sessions/:uuid/chat failed:", err);
     if (!res.headersSent) {
-      return res.status(502).json({ error: "AI request failed" });
+      return res.status(502).json({ error: message, ...(usingVenice && { code: "MODEL_SELECTION" }) });
     }
   }
 });

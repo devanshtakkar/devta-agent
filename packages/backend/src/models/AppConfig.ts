@@ -1,6 +1,8 @@
 import mongoose, { Schema, type InferSchemaType } from "mongoose";
 
-export const CONFIG_KEYS = ["OPENROUTER_MODEL", "OPENROUTER_MODELS"] as const;
+export const LEGACY_CONFIG_KEYS = ["OPENROUTER_MODEL", "OPENROUTER_MODELS"] as const;
+export type LegacyConfigKey = (typeof LEGACY_CONFIG_KEYS)[number];
+const CONFIG_KEYS = [...LEGACY_CONFIG_KEYS, "MODEL_SETTINGS"] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
 const appConfigSchema = new Schema(

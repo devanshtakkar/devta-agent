@@ -1,10 +1,14 @@
 import { Router, type Request, type Response } from "express";
 import { generateObject } from "ai";
-import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { z } from "zod";
 import { requireAuth } from "../auth.js";
-import { env } from "../env.js";
-import { resolveModel } from "../services/model-info.js";
+import {
+  isVeniceModel,
+  ModelSelectionError,
+  selectLanguageModel,
+  veniceErrorMessage,
+} from "../ai/model-provider.js";
+import { resolveSmallModel } from "../services/model-info.js";
 import { ChatSession } from "../models/ChatSession.js";
 
 const router: Router = Router();
@@ -78,12 +82,13 @@ router.post("/suggest", requireAuth, async (req: Request, res: Response) => {
   }
   const { starter, overview, sessionId, existing } = parsed.data;
   const userId = getUserId(req);
+  const model = await resolveSmallModel();
 
   try {
     const context = sessionId ? await lastUserText(sessionId, userId) : "";
-    const openrouter = createOpenRouter({ apiKey: env.OPENROUTER_API_KEY });
+    const { languageModel } = await selectLanguageModel(model);
     const { object } = await generateObject({
-      model: openrouter(await resolveModel()),
+      model: languageModel,
       schema: scenarioSchema,
       system: SYSTEM,
       prompt: [
@@ -107,6 +112,8 @@ router.post("/suggest", requireAuth, async (req: Request, res: Response) => {
     }
     return res.json({ scenario });
   } catch (err) {
+    if (err instanceof ModelSelectionError) return res.status(err.status).json({ error: err.message });
+    if (isVeniceModel(model)) return res.status(502).json({ error: veniceErrorMessage(err) });
     console.error("POST /api/scenarios/suggest failed:", err);
     return res.status(502).json({ error: "AI request failed" });
   }

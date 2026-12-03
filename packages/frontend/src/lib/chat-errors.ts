@@ -31,7 +31,15 @@ export function chatErrorMessage(
     return `${failure} Check your connection. ${next}`;
   }
 
-  if (!(error instanceof ApiError)) return `${failure} ${retry}`;
+  if (!(error instanceof ApiError)) {
+    if (action === "send" && error instanceof Error && error.message.startsWith("Venice ")) {
+      return error.message;
+    }
+    return `${failure} ${retry}`;
+  }
+
+  const body = error.body as { code?: unknown; error?: unknown } | null | undefined;
+  if (body?.code === "MODEL_SELECTION" && typeof body.error === "string") return body.error;
 
   const { status } = error;
   switch (status) {
