@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { Combobox } from "@base-ui/react/combobox";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon, CheckIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { queryClient } from "@/lib/query-client";
 import {
   getBrowserTimeZone,
@@ -10,6 +11,7 @@ import {
   modelsKeys,
   saveModelSettings,
   type ModelSelection,
+  type VeniceCatalogModel,
 } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
 import { modelAttribution, modelLabel } from "@/lib/model-label";
@@ -24,6 +26,7 @@ import {
 } from "@/components/ui/card";
 import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import {
   Select,
   SelectContent,
@@ -60,6 +63,7 @@ function SettingsView() {
   const [veniceDraft, setVeniceDraft] = useState<string | null>(null);
   const [provider, setProvider] = useState<"openrouter" | "venice">("openrouter");
   const [formError, setFormError] = useState<string | undefined>();
+  const { contains } = Combobox.useFilter();
   const timeZone = getBrowserTimeZone();
 
   const settingsQuery = useQuery({
@@ -269,30 +273,73 @@ function SettingsView() {
                   )}
                   <Field orientation="horizontal" data-invalid={Boolean(formError)}>
                     {addingVenice ? (
-                      <Select
-                        items={veniceOptions.map(({ model, name }) => ({ value: model, label: name }))}
-                        value={selectedVenice?.model ?? null}
-                        onValueChange={setVeniceDraft}
+                      <Combobox.Root
+                        items={veniceOptions}
+                        value={selectedVenice ?? null}
+                        onValueChange={(item) => setVeniceDraft(item?.model ?? null)}
+                        itemToStringLabel={(item) => item.name}
+                        filter={(item, query) => contains(item.name, query) || contains(item.model, query)}
                         disabled={!veniceOptions.length || saveMutation.isPending}
+                        autoHighlight
                       >
-                        <SelectTrigger className="min-w-0 flex-1" aria-label="Venice model">
-                          <SelectValue placeholder={catalogQuery.isPending ? "Loading models…" : "Choose a Venice model"} />
-                        </SelectTrigger>
-                        <SelectContent alignItemWithTrigger={false}>
-                          <SelectGroup>
-                            {veniceOptions.map(({ model, name, supportsVision }) => (
-                              <SelectItem key={model} value={model}>
-                                <span className="flex min-w-0 flex-col">
-                                  <span className="truncate">{name}</span>
-                                  <span className="text-muted-foreground text-xs">
-                                    {supportsVision ? "Supports screenshots" : "Text only"}
-                                  </span>
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
+                        <Combobox.Trigger
+                          aria-label="Venice model"
+                          render={<Button type="button" variant="secondary" className="min-w-0 flex-1 justify-between" />}
+                        >
+                          <span className="truncate">
+                            <Combobox.Value placeholder={catalogQuery.isPending ? "Loading models…" : "Choose a Venice model"} />
+                          </span>
+                          <ChevronDownIcon data-icon="inline-end" />
+                        </Combobox.Trigger>
+                        <Combobox.Portal>
+                          <Combobox.Positioner
+                            align="start"
+                            sideOffset={4}
+                            collisionPadding={{ top: 64, right: 8, bottom: 8, left: 8 }}
+                          >
+                            <Combobox.Popup
+                              aria-label="Choose a Venice model"
+                              className="flex max-h-[min(22rem,var(--available-height))] w-[min(max(var(--anchor-width),16rem),var(--available-width))] flex-col overflow-hidden rounded-3xl border bg-popover text-popover-foreground shadow-lg"
+                            >
+                              <div className="shrink-0 p-2">
+                                <InputGroup>
+                                  <Combobox.Input
+                                    render={<InputGroupInput />}
+                                    aria-label="Search Venice models"
+                                    placeholder="Search name or ID"
+                                    autoCapitalize="off"
+                                    autoCorrect="off"
+                                    spellCheck={false}
+                                  />
+                                  <InputGroupAddon><SearchIcon /></InputGroupAddon>
+                                </InputGroup>
+                              </div>
+                              <Combobox.Empty className="px-3 pb-3 text-sm text-muted-foreground empty:hidden">
+                                No matching models.
+                              </Combobox.Empty>
+                              <Combobox.List className="min-h-0 overflow-y-auto overscroll-contain px-1 pb-1 empty:p-0">
+                                {(item: VeniceCatalogModel) => (
+                                  <Combobox.Item
+                                    key={item.model}
+                                    value={item}
+                                    className="flex cursor-default items-center gap-2 rounded-xl px-3 py-2 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                                  >
+                                    <span className="flex min-w-0 flex-1 flex-col">
+                                      <span className="truncate">{item.name}</span>
+                                      <span className="text-muted-foreground text-xs">
+                                        {item.supportsVision ? "Supports screenshots" : "Text only"}
+                                      </span>
+                                    </span>
+                                    <Combobox.ItemIndicator>
+                                      <CheckIcon className="size-4" />
+                                    </Combobox.ItemIndicator>
+                                  </Combobox.Item>
+                                )}
+                              </Combobox.List>
+                            </Combobox.Popup>
+                          </Combobox.Positioner>
+                        </Combobox.Portal>
+                      </Combobox.Root>
                     ) : (
                       <Input
                         value={draft}
