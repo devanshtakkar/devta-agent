@@ -368,7 +368,8 @@ export function SessionDrawer({
                     key={`row-${s.uuid}`}
                     className={cn(
                       "transition-colors",
-                      isFork ? "me-1 rounded-lg" : "border-border/50 border-b border-l-[3px]",
+                      isFork ? "me-1 rounded-lg" : "border-border/50 border-l-[3px]",
+                      !isFork && !hasForks && "border-b",
                       isActive
                         ? "border-l-primary bg-primary/10"
                         : isMenuOpen
@@ -414,11 +415,13 @@ export function SessionDrawer({
                         <div className="flex items-stretch">
                           {hasForks && (
                             <Collapsible.Trigger
-                              render={<Button size={isFork ? "icon-sm" : "icon"} variant="ghost" />}
-                              className={cn("self-center", isFork ? "ms-1" : "ms-2")}
+                              className={cn(
+                                "text-muted-foreground focus-visible:ring-ring inline-flex shrink-0 items-center justify-center self-center rounded-md outline-none focus-visible:ring-2",
+                                isFork ? "ms-1 size-8" : "ms-2 size-9",
+                              )}
                               aria-label={`${forksOpen ? "Collapse" : "Expand"} forks for ${s.title}`}
                             >
-                              {forksOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                              <ChevronRightIcon className={cn("size-4", forksOpen && "rotate-90")} />
                             </Collapsible.Trigger>
                           )}
                           <Link
@@ -542,7 +545,7 @@ export function SessionDrawer({
                     {row}
                     <Collapsible.Panel
                       render={<ul />}
-                      className={depth < 4 ? "border-border ms-4 border-s" : undefined}
+                      className={depth < 4 ? "border-border/60 ms-4 border-s" : undefined}
                     >
                       {children.map(renderBranch)}
                     </Collapsible.Panel>
