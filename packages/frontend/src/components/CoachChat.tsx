@@ -141,10 +141,12 @@ function AssistantParts({
   message,
   onBranch,
   sessionId,
+  canPromoteSession,
 }: {
   message: ChatMessage;
   onBranch: (starter: Starter) => void;
   sessionId: string | null;
+  canPromoteSession: boolean;
 }) {
   const reasoning = message.parts.filter(
     (p) => p.type === "reasoning",
@@ -186,7 +188,12 @@ function AssistantParts({
         <BranchScenarios key={tool.toolCallId} part={tool} />
       ))}
       {connectionTools.map((tool) => (
-        <ConnectionDraftCard key={tool.toolCallId} part={tool} sessionId={sessionId} />
+        <ConnectionDraftCard
+          key={tool.toolCallId}
+          part={tool}
+          sessionId={sessionId}
+          canPromoteSession={canPromoteSession}
+        />
       ))}
       {text.trim() && (
         <div className="w-full min-w-0">
@@ -234,6 +241,12 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     enabled: sessionId !== null,
     staleTime: 10_000,
   });
+  const session = detailQuery.data;
+  // Older forks may still be awaiting lineage recovery in Recents.
+  const canPromoteSession = Boolean(
+    session?.parentSessionId ||
+    (session?.parentSessionId === undefined && session?.title.startsWith("Fork: ")),
+  );
 
   // A session owns at most one connection; surface its status in the composer.
   const connectionQuery = useQuery({
@@ -536,6 +549,7 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                               message={m}
                               onBranch={branchFromStarter}
                               sessionId={sessionId}
+                              canPromoteSession={canPromoteSession}
                             />
                           )}
                           {(model || canFork) && (

@@ -9,7 +9,7 @@ import { BSON } from "mongodb";
 import { Connection } from "../src/models/Connection.js";
 import { ChatSession } from "../src/models/ChatSession.js";
 
-test("a saved or newly streamed answer can start an independent chat", { timeout: 10_000 }, async (context) => {
+test("forks retain their history and can move to the top level", { timeout: 10_000 }, async (context) => {
   Object.assign(process.env, {
     FRONTEND_URL: "http://192.168.1.10:5173",
     BETTER_AUTH_URL: "http://192.168.1.10:5000",
@@ -19,6 +19,7 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
   });
   const { auth } = await import("../src/auth.js");
   const { default: router } = await import("../src/routes/sessions.js");
+  const { default: connectionsRouter } = await import("../src/routes/connections.js");
   let userId: string | null = "owner";
   context.mock.method(auth.api, "getSession", async () =>
     userId ? { user: { id: userId }, session: {} } : null,
@@ -60,6 +61,10 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
     updatedAt: new Date("2026-01-01T03:00:00Z"),
   }).toObject();
   const sessions = [source];
+  const matchesSession = (
+    doc: { uuid: string; userId: string },
+    filter: { uuid?: string; userId?: string },
+  ) => doc.uuid === filter.uuid && doc.userId === filter.userId;
   context.mock.method(ChatSession.collection, "find", (filter, options) => ({
     toArray: async () => {
       const visible = sessions.filter((doc) =>
@@ -81,19 +86,41 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
     return { modifiedCount: writes.length };
   });
   context.mock.method(ChatSession.collection, "findOne", async (filter) => {
-    const doc = sessions.find((doc) => doc.uuid === filter.uuid && doc.userId === filter.userId);
+    const doc = sessions.find((doc) => matchesSession(doc, filter));
     return doc ? BSON.deserialize(BSON.serialize(doc)) : null;
+  });
+  context.mock.method(ChatSession.collection, "findOneAndUpdate", async (filter, update) => {
+    const doc = sessions.find((doc) => matchesSession(doc, filter));
+    if (!doc) return null;
+    Object.assign(doc, update.$set);
+    return BSON.deserialize(BSON.serialize(doc));
   });
   context.mock.method(ChatSession.collection, "insertOne", async (doc) => {
     sessions.push(doc);
     return { acknowledged: true, insertedId: doc._id };
   });
+  let simulateMoveFailure = false;
   context.mock.method(ChatSession.collection, "updateOne", async (filter, update) => {
-    const doc = sessions.find((doc) => String(doc._id) === String(filter._id));
+    if (update.$set.parentSessionId === null && simulateMoveFailure) {
+      simulateMoveFailure = false;
+      throw new Error("Temporary database write failure");
+    }
+    const doc = sessions.find((doc) => filter.uuid ? matchesSession(doc, filter) : String(doc._id) === String(filter._id));
+    if (!doc || (filter.$or && doc.parentSessionId === null)) {
+      return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+    }
     Object.assign(doc, BSON.deserialize(BSON.serialize(update.$set)));
     return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
   });
-  context.mock.method(Connection.collection, "findOne", async () => null);
+  const connections: Record<string, unknown>[] = [];
+  context.mock.method(Connection.collection, "findOne", async (filter) => {
+    const doc = connections.find(({ userId, originSessionId }) => userId === filter.userId && originSessionId === filter.originSessionId);
+    return doc ? BSON.deserialize(BSON.serialize(doc)) : null;
+  });
+  context.mock.method(Connection.collection, "insertOne", async (doc) => {
+    connections.push(doc);
+    return { acknowledged: true, insertedId: doc._id };
+  });
   context.mock.method(Connection.collection, "find", () => ({ toArray: async () => [] }));
   context.mock.method(globalThis, "fetch", async (url) => {
     if (String(url).endsWith("/models")) return Response.json({ data: [] });
@@ -109,8 +136,9 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
 
   const app = express();
   app.use("/api/sessions", router);
+  app.use("/api/connections", connectionsRouter);
   // Exercise Express routing and the streaming response without opening a port.
-  async function request(path: string, body?: unknown) {
+  async function request(path: string, body?: unknown, method = body === undefined ? "GET" : "POST") {
     const chunks: Buffer[] = [];
     const socket = new Duplex({
       read() {},
@@ -120,8 +148,8 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
       },
     }) as Socket;
     const req = Object.assign(new IncomingMessage(socket), {
-      method: body === undefined ? "GET" : "POST",
-      url: `/api/sessions/${path}`,
+      method,
+      url: path.startsWith("/api/") ? path : `/api/sessions/${path}`,
       body,
     });
     const res = new ServerResponse(req);
@@ -202,4 +230,45 @@ test("a saved or newly streamed answer can start an independent chat", { timeout
   assert.equal((await (await request(legacy.uuid)).json()).parentSessionId, uuid, "recovery is persisted");
   userId = "other-user";
   assert.deepEqual((await (await request("")).json()).sessions, []);
+  assert.equal((await request(fork.uuid, { parentSessionId: null }, "PATCH")).status, 404);
+  userId = "owner";
+  assert.equal((await request(fork.uuid, { parentSessionId: nested.uuid }, "PATCH")).status, 400);
+
+  const save = {
+    name: "Test connection",
+    originSessionId: fork.uuid,
+    toolCallId: "test-connection-tool",
+    event: { type: "approach", title: "First interaction" },
+  };
+  simulateMoveFailure = true;
+  const log = context.mock.method(console, "error", () => {});
+  assert.equal((await request("/api/connections", save)).status, 500);
+  log.mock.restore();
+  assert.equal((await (await request(fork.uuid)).json()).parentSessionId, uuid);
+  const retryResponse = await request("/api/connections", save);
+  assert.equal(retryResponse.status, 200);
+  const saved = await retryResponse.json();
+  assert.equal(saved.originSessionId, fork.uuid);
+  assert.equal(saved.events.length, 1, "retry does not duplicate the connection event");
+  const moved = await (await request(fork.uuid)).json();
+  assert.equal(moved.parentSessionId, null);
+  assert.deepEqual(moved.messages, nested.messages);
+  assert.equal((await (await request(nested.uuid)).json()).parentSessionId, fork.uuid);
+
+  const keepNested = await request("/api/connections", {
+    name: "Keep nested",
+    originSessionId: nested.uuid,
+    promoteOriginSession: false,
+  });
+  assert.equal(keepNested.status, 201);
+  assert.equal((await (await request(nested.uuid)).json()).parentSessionId, fork.uuid);
+  assert.equal((await request(nested.uuid, { parentSessionId: null }, "PATCH")).status, 200);
+  assert.equal((await (await request(nested.uuid)).json()).parentSessionId, null);
+
+  const defaultMove = await request("/api/connections", {
+    name: "Move on save",
+    originSessionId: legacy.uuid,
+  });
+  assert.equal(defaultMove.status, 201);
+  assert.equal((await (await request(legacy.uuid)).json()).parentSessionId, null);
 });

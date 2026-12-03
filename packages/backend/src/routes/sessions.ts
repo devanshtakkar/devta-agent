@@ -45,9 +45,10 @@ const patchBodySchema = z
   .object({
     title: z.string().trim().min(1, "title is required").max(80).optional(),
     model: modelIdSchema.optional(),
+    parentSessionId: z.null().optional(),
   })
-  .refine((body) => body.title !== undefined || body.model !== undefined, {
-    message: "title or model is required",
+  .refine((body) => body.title !== undefined || body.model !== undefined || body.parentSessionId === null, {
+    message: "title, model or parentSessionId is required",
   });
 
 const messagePartSchema = z.object({ type: z.string() }).passthrough();
@@ -310,7 +311,7 @@ function toSessionDetail(doc: SessionSnapshot) {
   return {
     uuid: doc.uuid,
     title: doc.title,
-    parentSessionId: doc.parentSessionId ?? null,
+    parentSessionId: doc.parentSessionId,
     model: doc.model ?? null,
     createdAt: iso(doc.createdAt),
     updatedAt: iso(doc.updatedAt),
@@ -530,16 +531,18 @@ router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
   if (!parsedBody.success) {
     return res.status(400).json({ error: "Invalid request", details: parsedBody.error.flatten() });
   }
-  const update: { title?: string; model?: string } = {};
-  if (parsedBody.data.title !== undefined) update.title = parsedBody.data.title;
-  if (parsedBody.data.model !== undefined) update.model = parsedBody.data.model;
-  const doc = await ChatSession.findOneAndUpdate(
-    { uuid: parsedParam.data.uuid, userId: getUserId(req) },
-    { $set: update },
-    { new: true },
-  ).lean<{ uuid: string; title: string; model?: string | null } | null>();
-  if (!doc) return res.status(404).json({ error: "Session not found" });
-  return res.json({ uuid: doc.uuid, title: doc.title, model: doc.model ?? null });
+  try {
+    const doc = await ChatSession.findOneAndUpdate(
+      { uuid: parsedParam.data.uuid, userId: getUserId(req) },
+      { $set: parsedBody.data },
+      { new: true },
+    ).lean<Pick<SessionSnapshot, "uuid" | "title" | "model" | "parentSessionId"> | null>();
+    if (!doc) return res.status(404).json({ error: "Session not found" });
+    return res.json({ uuid: doc.uuid, title: doc.title, model: doc.model ?? null, parentSessionId: doc.parentSessionId });
+  } catch (err) {
+    console.error("PATCH /api/sessions/:uuid failed:", err);
+    return res.status(500).json({ error: "Failed to update session" });
+  }
 });
 
 router.delete("/:uuid", requireAuth, async (req: Request, res: Response) => {

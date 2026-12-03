@@ -33,6 +33,7 @@ const eventBodySchema = z.object({
 
 const createBodySchema = z.object({
   originSessionId: z.string().optional(),
+  promoteOriginSession: z.boolean().optional(),
   name: z.string().trim().min(1, "name is required").max(120),
   stage: stageSchema.optional(),
   summary: z.string().max(2000).optional(),

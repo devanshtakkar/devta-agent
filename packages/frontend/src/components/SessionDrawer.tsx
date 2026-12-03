@@ -21,6 +21,7 @@ import {
   createSession,
   deleteSession,
   listSessions,
+  moveSessionToTopLevel,
   renameSession,
   sessionsKeys,
   STAGE_LABELS,
@@ -172,6 +173,15 @@ export function SessionDrawer({
       void queryClient.invalidateQueries({
         queryKey: sessionsKeys.detail(vars.uuid),
       });
+    },
+  });
+
+  const moveMutation = useMutation({
+    mutationFn: moveSessionToTopLevel,
+    onSuccess: (_data, uuid) => {
+      setMenuUuid((openUuid) => openUuid === uuid ? null : openUuid);
+      setConfirmDelete(null);
+      invalidateList();
     },
   });
 
@@ -493,6 +503,18 @@ export function SessionDrawer({
                             >
                               Rename
                             </Button>
+                            {isFork && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={moveMutation.isPending}
+                                onClick={() => moveMutation.mutate(s.uuid)}
+                              >
+                                {moveMutation.isPending && moveMutation.variables === s.uuid
+                                  ? "Moving…"
+                                  : "Move to top level"}
+                              </Button>
+                            )}
                             {isConfirming ? (
                               <>
                                 <Button
@@ -521,6 +543,11 @@ export function SessionDrawer({
                                 <Trash2Icon data-icon="inline-start" />
                                 Delete
                               </Button>
+                            )}
+                            {moveMutation.isError && moveMutation.variables === s.uuid && (
+                              <p role="alert" className="text-destructive w-full text-xs">
+                                Couldn&apos;t move the chat. Try again.
+                              </p>
                             )}
                           </div>
                         )}
