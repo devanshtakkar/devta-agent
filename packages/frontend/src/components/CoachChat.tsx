@@ -4,9 +4,11 @@ import { useChat } from "@ai-sdk/react";
 import { cn } from "cn";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Menu } from "@base-ui/react/menu";
 import {
   ChevronRightIcon,
   CpuIcon,
+  FlameIcon,
   GitForkIcon,
   HeartIcon,
   RotateCcwIcon,
@@ -37,10 +39,11 @@ import {
   type ChatSessionDetail,
   type ConnectionStage,
   type ConnectionToolPart,
+  type SessionMode,
   type Starter,
 } from "@/lib/api";
 import { chatErrorMessage } from "@/lib/chat-errors";
-import { modelAttribution } from "@/lib/model-label";
+import { isVeniceModel, modelAttribution } from "@/lib/model-label";
 import {
   setPendingDraft,
   takePendingDraft,
@@ -206,6 +209,77 @@ function AssistantParts({
   );
 }
 
+function ModeBadge({ mode }: { mode: SessionMode }) {
+  if (mode === "devil") {
+    return (
+      <Badge variant="destructive" className="shrink-0 gap-1">
+        <FlameIcon className="size-3" />
+        Devil
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="secondary" className="shrink-0 gap-1">
+      <HeartIcon className="size-3" />
+      Wingman
+    </Badge>
+  );
+}
+
+const FORK_MODES: { mode: SessionMode; label: string; description: string }[] = [
+  { mode: "devil", label: "Devil mode", description: "Uncensored, on a Venice model" },
+  { mode: "wingman", label: "Wingman mode", description: "Consent-first, on OpenRouter" },
+];
+
+/** Fork button with the persona picker. The current mode still appears, so a
+ * same-persona fork works as a plain duplicate. */
+function ForkMenu({
+  disabled,
+  onPick,
+}: {
+  disabled?: boolean;
+  onPick: (mode: SessionMode) => void;
+}) {
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        disabled={disabled}
+        aria-label="Fork chat"
+        title="Fork chat"
+        className={cn(
+          "ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none",
+          "hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30",
+          "disabled:pointer-events-none disabled:opacity-50",
+        )}
+      >
+        <GitForkIcon className="size-4" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="top" align="end" sideOffset={8} className="z-50">
+          <Menu.Popup className="min-w-56 rounded-2xl border border-popover bg-popover p-1 text-popover-foreground shadow-lg outline-none">
+            <div className="text-muted-foreground px-3 pt-2 pb-1 text-xs">Fork as</div>
+            {FORK_MODES.map(({ mode, label, description }) => (
+              <Menu.Item
+                key={mode}
+                onClick={() => onPick(mode)}
+                className={cn(
+                  "flex cursor-default items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none select-none",
+                  "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+                )}
+              >
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate font-medium">{label}</span>
+                  <span className="text-muted-foreground truncate text-xs">{description}</span>
+                </span>
+              </Menu.Item>
+            ))}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
 export function CoachChat({ sessionId }: { sessionId: string | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -243,6 +317,8 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     staleTime: 10_000,
   });
   const session = detailQuery.data;
+  // New chats are Devil; an existing chat keeps the persona it was born with.
+  const mode: SessionMode = session?.mode ?? "devil";
   // Older forks may still be awaiting lineage recovery in Recents.
   const canPromoteSession = Boolean(
     session?.parentSessionId ||
@@ -264,11 +340,14 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     queryFn: getModelSettings,
     staleTime: 60_000,
   });
-  const availableModels = modelSettingsQuery.data?.models ?? [];
+  const settings = modelSettingsQuery.data;
+  const availableModels = (settings?.models ?? []).filter(
+    (model) => mode !== "devil" || isVeniceModel(model),
+  );
   const selectedModel =
     modelOverride ??
     detailQuery.data?.model ??
-    modelSettingsQuery.data?.defaultModel ??
+    (mode === "devil" ? settings?.devilModel : settings?.defaultModel) ??
     null;
 
   // Remember a mid-chat model switch on the session itself.
@@ -282,12 +361,14 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
       );
     },
   });
-  const createMutation = useMutation({ mutationFn: createSession });
+  const createMutation = useMutation({
+    mutationFn: (targetMode: SessionMode) => createSession(targetMode),
+  });
   const creating = createMutation.isPending;
 
   const forkMutation = useMutation({
-    mutationFn: ({ uuid, messageId }: { uuid: string; messageId: string }) =>
-      forkSession(uuid, messageId),
+    mutationFn: ({ uuid, messageId, mode: forkMode }: { uuid: string; messageId: string; mode: SessionMode }) =>
+      forkSession(uuid, messageId, forkMode),
     onSuccess: (fork) => {
       queryClient.setQueryData(sessionsKeys.detail(fork.uuid), fork);
       void queryClient.invalidateQueries({ queryKey: sessionsKeys.list });
@@ -394,7 +475,7 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
 
   function startNewChat(draft: PendingDraft) {
     // Keep the composer intact if creating the session fails.
-    createMutation.mutate(undefined, {
+    createMutation.mutate(mode, {
       onSuccess: (created) => {
         queryClient.setQueryData<ChatSessionDetail>(sessionsKeys.detail(created.uuid), {
           uuid: created.uuid,
@@ -468,10 +549,10 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     );
   }
 
-  function forkFromAnswer(messageId: string) {
+  function forkFromAnswer(messageId: string, forkMode: SessionMode) {
     if (!sessionId || busy || forkMutation.isPending) return;
     forkMutation.mutate(
-      { uuid: sessionId, messageId },
+      { uuid: sessionId, messageId, mode: forkMode },
       {
         onSuccess: (fork) => {
           void navigate({ to: "/s/$sessionId", params: { sessionId: fork.uuid } });
@@ -508,13 +589,15 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                 <Empty>
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
-                      <SparklesIcon />
+                      {mode === "devil" ? <FlameIcon /> : <SparklesIcon />}
                     </EmptyMedia>
-                    <EmptyTitle>Your wingman is here</EmptyTitle>
+                    <EmptyTitle>
+                      {mode === "devil" ? "Devil mode" : "Your wingman is here"}
+                    </EmptyTitle>
                     <EmptyDescription>
-                      Tell me the scene or ask anything about the moment. Attach a
-                      screenshot of your chat to get help with the next text, or tap +
-                      for ready-to-use approach options.
+                      {mode === "devil"
+                        ? "Tell me the scene or attach a screenshot of the chat. You get the exact line, the read, and the next move. Fork any chat to switch personas."
+                        : "Tell me the scene or ask anything about the moment. Attach a screenshot of your chat to get help with the next text, or tap + for ready-to-use approach options."}
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
@@ -526,7 +609,6 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                 const canFork = sessionId !== null && m.role === "assistant" && m.parts.length > 0;
                 const showRetry = m.id === last?.id && canRetry;
                 const selectedForFork = forkMutation.variables?.messageId === m.id;
-                const isForking = selectedForFork && forkMutation.isPending;
                 return (
                   <MessageScrollerItem
                     key={m.id}
@@ -558,18 +640,10 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                                 </span>
                               )}
                               {canFork && (
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  className="ml-auto"
-                                  aria-label={isForking ? "Forking chat" : "Fork chat"}
-                                  title="Fork chat"
+                                <ForkMenu
                                   disabled={busy || forkMutation.isPending}
-                                  onClick={() => forkFromAnswer(m.id)}
-                                >
-                                  {isForking ? <Spinner aria-hidden="true" /> : <GitForkIcon />}
-                                </Button>
+                                  onPick={(forkMode) => forkFromAnswer(m.id, forkMode)}
+                                />
                               )}
                             </MessageFooter>
                           )}
@@ -736,7 +810,8 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
               <ChevronRightIcon className="text-muted-foreground size-4 shrink-0" />
             </Link>
           )}
-          <div className="mb-0.5 flex min-w-0 items-center">
+          <div className="mb-0.5 flex min-w-0 items-center gap-2">
+            <ModeBadge mode={mode} />
             <ModelPicker
               model={selectedModel}
               veniceEnabled={modelSettingsQuery.data?.veniceEnabled}

@@ -162,6 +162,7 @@ test("Venice integrates with the existing picker, structured output, and streame
     models: [legacyModel],
     defaultModel: legacyModel,
     smallModel: null,
+    devilModel: null,
     veniceEnabled: false,
   });
   assert.equal(await resolveSmallModel(), legacyModel);

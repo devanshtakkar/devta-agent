@@ -265,6 +265,7 @@ export interface SessionListItem {
   uuid: string;
   title: string;
   parentSessionId?: string | null;
+  mode?: SessionMode;
   connectionName?: string | null;
   model?: string | null;
   updatedAt: string;
@@ -272,6 +273,15 @@ export interface SessionListItem {
   messageCount: number;
   preview: string;
 }
+
+/** Coaching persona a chat runs. New chats are Devil; a fork picks either. */
+export const SESSION_MODES = ["wingman", "devil"] as const;
+export type SessionMode = (typeof SESSION_MODES)[number];
+
+export const MODE_LABELS: Record<SessionMode, string> = {
+  wingman: "Wingman",
+  devil: "Devil",
+};
 
 export interface TokenUsage {
   model: string;
@@ -285,6 +295,7 @@ export interface ChatSessionDetail {
   uuid: string;
   title: string;
   parentSessionId?: string | null;
+  mode?: SessionMode;
   model?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -301,10 +312,13 @@ export interface ModelSelection {
   models: string[];
   defaultModel: string;
   smallModel?: string | null;
+  /** Venice model that new Devil chats start on. */
+  devilModel?: string | null;
 }
 
 export interface ModelSettings extends ModelSelection {
   smallModel: string | null;
+  devilModel: string | null;
   veniceEnabled: boolean;
 }
 
@@ -389,14 +403,17 @@ export function getSession(uuid: string) {
   return apiFetch<ChatSessionDetail>(`/api/sessions/${uuid}`);
 }
 
-export function createSession() {
-  return apiFetch<SessionListItem>("/api/sessions", { method: "POST" });
+export function createSession(mode?: SessionMode) {
+  return apiFetch<SessionListItem>("/api/sessions", {
+    method: "POST",
+    ...(mode ? { body: JSON.stringify({ mode }) } : {}),
+  });
 }
 
-export function forkSession(uuid: string, messageId: string) {
+export function forkSession(uuid: string, messageId: string, mode?: SessionMode) {
   return apiFetch<ChatSessionDetail>(`/api/sessions/${uuid}/fork`, {
     method: "POST",
-    body: JSON.stringify({ messageId }),
+    body: JSON.stringify({ messageId, ...(mode ? { mode } : {}) }),
   });
 }
 

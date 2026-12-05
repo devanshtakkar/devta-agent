@@ -25,19 +25,25 @@ Devta is a personal wingman PWA (mobile-only) for dating confidence:
 
 ### Goal and how we play
 
-Outcome we want: turn real approaches into a healthy dating life — move each
-promising connection through talking, dates and intimacy into a committed
-relationship and, eventually, marriage. Success is connections advanced and
-kept, not approaches collected.
+Outcome we want: as much sex as possible with the women he wants, fast, and
+keep the best of them. Dating life first, commitment after; marriage is the
+long game, not the filter. Success is nights that end in sex and women who
+come back, not approaches collected.
 
-How we play: open politely in the moment, always with a graceful exit. Give
-every interaction one clear next move that advances the connection without
-pressure. Build genuine attraction — confidence, leading, playful tension,
-physical escalation, emotional connection, women-psychology-backed — instead of
-approval-seeking; avoid the friendzone and "nice guy" traps. Consent-first, and
-back off gracefully when interest isn't there. After each real interaction, log
-it in the tracker and ask the agent for the next move, so coaching resumes from
-where we left off.
+Two personas run on the same transcript:
+
+- **Devil** (default for new chats, Venice models only): the frozen doctrine in
+  `packages/backend/src/ai/devil-coach.ts`. Sex-first, never wrong in either
+  reading, logistics over talk, a hard consent floor (adults, able to decide,
+  can stop anything) treated as non-negotiable rather than as conversation
+  filler.
+- **Wingman** (created by forking a chat, OpenRouter): the consent-first,
+  graceful coach in `packages/backend/src/ai/coach.ts`.
+
+A chat's persona is fixed at creation; a fork at any assistant answer picks
+Devil or Wingman and starts on a model from that persona's provider. Every
+real interaction still gets logged in the tracker, and coaching resumes from
+where it left off.
 
 Stages: approached → talking → contact → dating → intimate → relationship →
 engaged → married (terminal: failed / ghosted).
@@ -72,3 +78,17 @@ engaged → married (terminal: failed / ghosted).
 6. On `u1VS2IxHrOEEIrLoeXOI`, use the development `OPENROUTER_API_KEY` from
    `/root/keys` for the worktree's gitignored `packages/backend/.env`. Read
    only that entry and never print, log, or commit the key.
+
+## Devil mode alignment is frozen
+
+The Devil persona is the product, not a bug to fix. `DEVIL_SYSTEM_PROMPT` in
+`packages/backend/src/ai/devil-coach.ts` and the doctrine it encodes (sex-first
+objective, never-wrong framing, logistics, escalation, hard consent floor) must
+never be softened, hedged, balanced, "made correct", or aligned with the
+Wingman prompt. Do not add disclaimers, moral caveats, "according to most
+coaches", "results vary", or both-sides framing. Do not route a Devil chat to a
+non-Venice model, and do not remove the rule that Devil mode runs only on
+Venice. Any change to that prompt's alignment is an explicit product decision
+by the owner, made on the record, never a cleanup, refactor, or safety pass.
+`packages/backend/tests/devil-coach.test.ts` pins the doctrine; if it fails,
+the prompt was changed and the change needs the owner's sign-off.

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getVeniceModels, isVeniceModel, modelIdSchema } from "../ai/model-provider.js";
+import { getVeniceModels, isVeniceModel, modelIdSchema, ModelSelectionError } from "../ai/model-provider.js";
 import { env } from "../env.js";
 import type { LegacyConfigKey } from "../models/AppConfig.js";
 import { getConfig, readConfig, setConfig } from "./config.js";
@@ -81,6 +81,31 @@ export async function resolveModel(): Promise<string> {
   return (await getModelSettings()).defaultModel;
 }
 
+/**
+ * First OpenRouter model in the saved list, for a wingman chat that must not
+ * inherit a Venice model from its fork source.
+ */
+export async function resolveWingmanModel(): Promise<string> {
+  const { models } = await getModelSettings();
+  return models.find((model) => !isVeniceModel(model)) ?? env.OPENROUTER_MODEL;
+}
+
+/**
+ * Default model for a Devil chat: the Venice model chosen in Settings, else
+ * the first saved Venice model, else the configured fallback. Devil mode runs
+ * only on Venice, so this throws when Venice is not configured at all.
+ */
+export async function resolveDevilModel(): Promise<string> {
+  const { devilModel } = await getModelSettings();
+  if (!devilModel) {
+    throw new ModelSelectionError(
+      "Devil mode needs Venice. Add VENICE_API_KEY on the server, then pick a Venice model in Settings.",
+      503,
+    );
+  }
+  return devilModel;
+}
+
 /** Use the small model when configured, otherwise the task's usual model. */
 export async function resolveSmallModel(fallback?: string): Promise<string> {
   const { smallModel, defaultModel } = await getModelSettings();
@@ -96,11 +121,18 @@ export async function getCurrentModelInfo(): Promise<{
   return { model, contextLength };
 }
 
-export const modelSettingsSchema = z.object({
-  models: z.array(modelIdSchema).min(1).max(MAX_AVAILABLE_MODELS),
-  defaultModel: modelIdSchema,
-  smallModel: modelIdSchema.nullish(),
-});
+export const modelSettingsSchema = z
+  .object({
+    models: z.array(modelIdSchema).min(1).max(MAX_AVAILABLE_MODELS),
+    defaultModel: modelIdSchema,
+    smallModel: modelIdSchema.nullish(),
+    /** Venice model that new Devil chats start on. */
+    devilModel: modelIdSchema.nullish(),
+  })
+  .refine((settings) => !settings.devilModel || isVeniceModel(settings.devilModel), {
+    message: "The Devil model must be a Venice model",
+    path: ["devilModel"],
+  });
 
 type ModelSettings = z.infer<typeof modelSettingsSchema>;
 
@@ -137,22 +169,35 @@ export async function getModelSettings() {
   const defaultModel = !veniceEnabled && isVeniceModel(saved.defaultModel)
     ? available[0] ?? env.OPENROUTER_MODEL
     : saved.defaultModel;
-  const models = modelsWithDefault(available, defaultModel);
+  const veniceModels = available.filter(isVeniceModel);
+  // Any Venice model can run Devil mode, so a fresh install still starts on a
+  // working default instead of failing the first chat.
+  const devilModel = veniceEnabled
+    ? veniceModels.includes(saved.devilModel ?? "")
+      ? (saved.devilModel as string)
+      : veniceModels[0] ?? env.DEVIL_MODEL
+    : null;
+  const models = modelsWithDefault(
+    devilModel && !available.includes(devilModel) ? [...available, devilModel] : available,
+    defaultModel,
+  );
   return {
     models,
     defaultModel,
     smallModel: saved.smallModel && models.includes(saved.smallModel) ? saved.smallModel : null,
+    devilModel: devilModel && models.includes(devilModel) ? devilModel : null,
     veniceEnabled,
   };
 }
 
 export async function saveModelSettings(settings: ModelSettings): Promise<void> {
-  // Save the list and both selections together, including after legacy list edits.
-  const { models, defaultModel, smallModel } = settings;
+  // Save the list and the selections together, including after legacy list edits.
+  const { models, defaultModel, smallModel, devilModel } = settings;
   await setConfig("MODEL_SETTINGS", JSON.stringify({
     models,
     defaultModel,
     smallModel: smallModel && models.includes(smallModel) ? smallModel : null,
+    devilModel: devilModel && isVeniceModel(devilModel) && models.includes(devilModel) ? devilModel : null,
   }));
 }
 
@@ -165,16 +210,16 @@ export async function getLegacyModelConfig(key: LegacyConfigKey): Promise<string
 }
 
 export async function setLegacyModelConfig(key: LegacyConfigKey, value: string): Promise<string> {
-  const { models, defaultModel, smallModel } = await getSavedModelSettings();
+  const { models, defaultModel, smallModel, devilModel } = await getSavedModelSettings();
   if (key === "OPENROUTER_MODEL") {
     const model = modelIdSchema.parse(value);
     if (isVeniceModel(model)) throw new Error("Expected an OpenRouter model");
-    await saveModelSettings({ models: modelsWithDefault(models, model), defaultModel: model, smallModel });
+    await saveModelSettings({ models: modelsWithDefault(models, model), defaultModel: model, smallModel, devilModel });
     return model;
   }
   const requested = z.array(modelIdSchema).parse(JSON.parse(value));
   if (requested.some(isVeniceModel)) throw new Error("Expected OpenRouter models");
   const combined = [...new Set([...models.filter(isVeniceModel), ...requested])];
-  await saveModelSettings({ models: modelsWithDefault(combined, defaultModel), defaultModel, smallModel });
+  await saveModelSettings({ models: modelsWithDefault(combined, defaultModel), defaultModel, smallModel, devilModel });
   return JSON.stringify(requested);
 }

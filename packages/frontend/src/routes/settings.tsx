@@ -14,7 +14,7 @@ import {
   type VeniceCatalogModel,
 } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
-import { modelAttribution, modelLabel } from "@/lib/model-label";
+import { modelAttribution, modelLabel, isVeniceModel } from "@/lib/model-label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -94,6 +94,9 @@ function SettingsView() {
     { value: AUTOMATIC_SMALL_MODEL, label: "Automatic" },
     ...(settings?.models ?? []).map((value) => ({ value, label: modelAttribution(value) })),
   ];
+  const devilModelOptions = (settings?.models ?? [])
+    .filter(isVeniceModel)
+    .map((value) => ({ value, label: modelAttribution(value) }));
 
   function persist(next: ModelSelection) {
     saveMutation.mutate(next);
@@ -115,6 +118,8 @@ function SettingsView() {
     saveMutation.mutate({
       models: [...settings.models, id],
       defaultModel: settings.defaultModel,
+      smallModel: settings.smallModel,
+      devilModel: settings.devilModel,
     }, {
       onSuccess: () => {
         if (addingVenice) setVeniceDraft(null);
@@ -125,7 +130,22 @@ function SettingsView() {
 
   function makeDefault(id: string) {
     if (!settings || settings.defaultModel === id) return;
-    persist({ models: settings.models, defaultModel: id });
+    persist({
+      models: settings.models,
+      defaultModel: id,
+      smallModel: settings.smallModel,
+      devilModel: settings.devilModel,
+    });
+  }
+
+  function makeDevilModel(id: string) {
+    if (!settings || settings.devilModel === id) return;
+    persist({
+      models: settings.models,
+      defaultModel: settings.defaultModel,
+      smallModel: settings.smallModel,
+      devilModel: id,
+    });
   }
 
   function removeModel(id: string) {
@@ -134,6 +154,8 @@ function SettingsView() {
     persist({
       models,
       defaultModel: settings.defaultModel === id ? models[0] : settings.defaultModel,
+      smallModel: settings.smallModel === id ? null : settings.smallModel,
+      devilModel: settings.devilModel === id ? null : settings.devilModel,
     });
   }
 
@@ -207,6 +229,7 @@ function SettingsView() {
                     models: settings.models,
                     defaultModel: settings.defaultModel,
                     smallModel: value === AUTOMATIC_SMALL_MODEL ? null : value,
+                    devilModel: settings.devilModel,
                   });
                 }}
               >
@@ -222,6 +245,49 @@ function SettingsView() {
                 </SelectContent>
               </Select>
               {saveMutation.isError && saveMutation.variables.smallModel !== undefined && (
+                <FieldError className="mt-2" role="alert">
+                  {settingsErrorMessage(saveMutation.error)}
+                </FieldError>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card size="sm">
+            <CardHeader>
+              <CardTitle>Devil mode model</CardTitle>
+              <CardDescription>
+                Every new chat is a Devil chat. It runs on Venice with the
+                uncensored doctrine; Wingman chats are created by forking. Add a
+                Venice model below if the list is empty.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {devilModelOptions.length === 0 ? (
+                <p className="text-muted-foreground text-sm">
+                  No Venice model saved yet. Add one under “Add a model”.
+                </p>
+              ) : (
+                <Select
+                  items={devilModelOptions}
+                  value={settings.devilModel ?? devilModelOptions[0].value}
+                  disabled={saveMutation.isPending}
+                  onValueChange={(value) => {
+                    if (value !== null) makeDevilModel(value);
+                  }}
+                >
+                  <SelectTrigger aria-label="Devil mode model" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      {devilModelOptions.map(({ value, label }) => (
+                        <SelectItem key={value} value={value}>{label}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
+              {saveMutation.isError && saveMutation.variables.devilModel !== undefined && (
                 <FieldError className="mt-2" role="alert">
                   {settingsErrorMessage(saveMutation.error)}
                 </FieldError>
@@ -391,8 +457,8 @@ function SettingsView() {
             <CardHeader>
               <CardTitle>Models in the picker</CardTitle>
               <CardDescription>
-                The default starts every new chat. You can switch models any
-                time from the chat input.
+                The default starts Wingman chats. Devil chats only offer Venice
+                models. You can switch models any time from the chat input.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-2">

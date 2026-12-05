@@ -10,6 +10,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   EllipsisVerticalIcon,
+  FlameIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
   SettingsIcon,
@@ -263,7 +264,7 @@ export function SessionDrawer({
           <div className="px-5 pb-3">
             <Button
               className="h-11 w-full text-[15px]"
-              onClick={() => createMutation.mutate()}
+              onClick={() => createMutation.mutate("devil")}
               disabled={createMutation.isPending}
             >
               <MessageSquarePlusIcon data-icon="inline-start" />
@@ -450,8 +451,13 @@ export function SessionDrawer({
                               <MessageSquareIcon className="text-muted-foreground size-5 shrink-0" />
                             )}
                             {isFork ? (
-                              <span className="min-w-0 truncate text-sm" title={s.title}>
-                                {s.title}
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                {s.mode === "devil" && (
+                                  <FlameIcon className="text-destructive size-3.5 shrink-0" aria-label="Devil mode" />
+                                )}
+                                <span className="min-w-0 truncate text-sm" title={s.title}>
+                                  {s.title}
+                                </span>
                               </span>
                             ) : (
                               <span className="min-w-0 flex-1">
@@ -459,6 +465,16 @@ export function SessionDrawer({
                                   <span className="truncate text-[15px] font-medium">
                                     {s.title}
                                   </span>
+                                  {s.mode === "devil" ? (
+                                    <Badge variant="destructive" className="shrink-0 gap-1">
+                                      <FlameIcon className="size-3" />
+                                      Devil
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="secondary" className="shrink-0">
+                                      Wingman
+                                    </Badge>
+                                  )}
                                   {s.connectionName && (
                                     <Badge
                                       variant="secondary"

@@ -19,17 +19,20 @@ import {
 } from "../ai/model-provider.js";
 import {
   getContextLength,
+  resolveDevilModel,
   resolveModel,
   resolveSmallModel,
+  resolveWingmanModel,
 } from "../services/model-info.js";
 import { SYSTEM_PROMPT, chatTools } from "../ai/coach.js";
+import { DEVIL_SYSTEM_PROMPT } from "../ai/devil-coach.js";
 import {
   buildConnectionContext,
   connectionHistoryTools,
   withoutConnectionHistory,
 } from "../ai/connection-context.js";
 import { messageTimeSchema, messageTimeline, timestampUserMessages } from "../ai/message-timeline.js";
-import { ChatSession } from "../models/ChatSession.js";
+import { ChatSession, SESSION_MODES, type SessionMode } from "../models/ChatSession.js";
 import { Connection } from "../models/Connection.js";
 
 const router: Router = Router();
@@ -65,7 +68,17 @@ const chatBodySchema = z.object({
   clientTime: messageTimeSchema.optional().catch(undefined),
 });
 
-const forkBodySchema = z.object({ messageId: z.string().trim().min(1) });
+const modeSchema = z.enum(SESSION_MODES);
+
+const createBodySchema = z.object({
+  /** New chats are Devil unless a fork explicitly asks for Wingman. */
+  mode: modeSchema.default("devil"),
+});
+
+const forkBodySchema = z.object({
+  messageId: z.string().trim().min(1),
+  mode: modeSchema.optional(),
+});
 
 const titleSchema = z.object({
   title: z.string().describe("Short chat title, 5 words max, no quotes or emoji."),
@@ -152,11 +165,29 @@ interface SessionSnapshot {
   uuid: string;
   title: string;
   parentSessionId?: string | null;
+  mode?: SessionMode;
   model?: string | null;
   messages: StoredMessage[];
   createdAt: Date;
   updatedAt: Date;
   usage?: TokenUsage | null;
+}
+
+/** Chats created before modes existed were all wingman chats. */
+function sessionMode(doc: Pick<SessionSnapshot, "mode">): SessionMode {
+  return doc.mode === "devil" ? "devil" : "wingman";
+}
+
+/**
+ * The model a room of this mode starts on. A fork must never carry a model
+ * from the other provider into Devil mode: that is the whole point of the
+ * mode split, and an aligned model would answer as itself.
+ */
+async function modelForMode(mode: SessionMode, current?: string | null): Promise<string> {
+  if (mode === "devil") {
+    return current && isVeniceModel(current) ? current : await resolveDevilModel();
+  }
+  return current && !isVeniceModel(current) ? current : await resolveWingmanModel();
 }
 
 function getUserId(req: Request): string {
@@ -298,6 +329,7 @@ function toListItem(doc: SessionSnapshot) {
     uuid: doc.uuid,
     title: doc.title,
     parentSessionId: doc.parentSessionId ?? null,
+    mode: sessionMode(doc),
     updatedAt: iso(doc.updatedAt),
     createdAt: iso(doc.createdAt),
     messageCount: messages.length,
@@ -310,6 +342,7 @@ function toSessionDetail(doc: SessionSnapshot) {
     uuid: doc.uuid,
     title: doc.title,
     parentSessionId: doc.parentSessionId,
+    mode: sessionMode(doc),
     model: doc.model ?? null,
     createdAt: iso(doc.createdAt),
     updatedAt: iso(doc.updatedAt),
@@ -398,25 +431,40 @@ async function persistUsage(
 }
 
 router.post("/", requireAuth, async (req: Request, res: Response) => {
-  const userId = getUserId(req);
-  const doc = await ChatSession.create({
-    uuid: randomUUID(),
-    userId,
-    title: "New chat",
-    parentSessionId: null,
-    model: await resolveModel(),
-    messages: [],
-  });
-  return res.status(201).json({
-    uuid: doc.uuid,
-    title: doc.title,
-    parentSessionId: null,
-    model: doc.model ?? null,
-    messageCount: 0,
-    preview: "",
-    createdAt: doc.createdAt.toISOString(),
-    updatedAt: doc.updatedAt.toISOString(),
-  });
+  const parsed = createBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid request", details: parsed.error.flatten() });
+  }
+  const mode = parsed.data.mode;
+  try {
+    const userId = getUserId(req);
+    const doc = await ChatSession.create({
+      uuid: randomUUID(),
+      userId,
+      title: "New chat",
+      parentSessionId: null,
+      mode,
+      model: await modelForMode(mode),
+      messages: [],
+    });
+    return res.status(201).json({
+      uuid: doc.uuid,
+      title: doc.title,
+      parentSessionId: null,
+      mode,
+      model: doc.model ?? null,
+      messageCount: 0,
+      preview: "",
+      createdAt: doc.createdAt.toISOString(),
+      updatedAt: doc.updatedAt.toISOString(),
+    });
+  } catch (err) {
+    if (err instanceof ModelSelectionError) {
+      return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
+    }
+    console.error("POST /api/sessions failed:", err);
+    return res.status(500).json({ error: "Failed to create chat" });
+  }
 });
 
 router.get("/", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
@@ -515,16 +563,26 @@ router.post("/:uuid/fork", requireAuth, async (req: Request, res: Response, next
     );
     if (answerIndex === -1) return res.status(404).json({ error: "Agent answer not found" });
 
+    // A fork keeps the source persona unless the caller names one, and it
+    // never inherits a model from the other provider.
+    const sourceMode = sessionMode(source);
+    const mode = parsedBody.data.mode ?? sourceMode;
+    const model = await modelForMode(mode, source.model);
+
     const fork = await ChatSession.create({
       uuid: randomUUID(),
       userId,
       title: forkTitle(source.title),
       parentSessionId: source.uuid,
-      model: source.model,
+      mode,
+      model,
       messages: messages.slice(0, answerIndex + 1),
     });
     return res.status(201).json(toSessionDetail(fork.toObject()));
   } catch (err) {
+    if (err instanceof ModelSelectionError) {
+      return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
+    }
     return next(err);
   }
 });
@@ -538,15 +596,34 @@ router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
   }
   try {
     if (parsedBody.data.model !== undefined) {
+      const existing = await ChatSession.findOne({
+        uuid: parsedParam.data.uuid,
+        userId: getUserId(req),
+      })
+        .select("mode")
+        .lean<Pick<SessionSnapshot, "mode"> | null>();
+      if (!existing) return res.status(404).json({ error: "Session not found" });
+      if (sessionMode(existing) === "devil" && !isVeniceModel(parsedBody.data.model)) {
+        return res.status(422).json({
+          error: "Devil chats run on Venice models only. Pick a Venice model.",
+          code: "MODEL_SELECTION",
+        });
+      }
       await selectLanguageModel(parsedBody.data.model);
     }
     const doc = await ChatSession.findOneAndUpdate(
       { uuid: parsedParam.data.uuid, userId: getUserId(req) },
       { $set: parsedBody.data },
       { new: true },
-    ).lean<Pick<SessionSnapshot, "uuid" | "title" | "model" | "parentSessionId"> | null>();
+    ).lean<Pick<SessionSnapshot, "uuid" | "title" | "model" | "parentSessionId" | "mode"> | null>();
     if (!doc) return res.status(404).json({ error: "Session not found" });
-    return res.json({ uuid: doc.uuid, title: doc.title, model: doc.model ?? null, parentSessionId: doc.parentSessionId });
+    return res.json({
+      uuid: doc.uuid,
+      title: doc.title,
+      model: doc.model ?? null,
+      parentSessionId: doc.parentSessionId,
+      mode: sessionMode(doc),
+    });
   } catch (err) {
     if (err instanceof ModelSelectionError) {
       return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
@@ -611,10 +688,9 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
   const incoming = timedMessages as UIMessage[];
   const intent = parsedBody.data.intent;
   const isFirstUserMessage = (session.messages?.length ?? 0) === 0;
-  // The picker's choice wins; otherwise the session's model, then the default.
-  const modelId =
-    parsedBody.data.model ?? session.model ?? (await resolveModel());
-  const usingVenice = isVeniceModel(modelId);
+  const mode = sessionMode(session);
+  let modelId = "";
+  let usingVenice = false;
 
   const oversizedImage = incoming.some((m) =>
     (m.parts ?? []).some((p) => isImagePart(p) && imageBytes(p) > MAX_IMAGE_BYTES),
@@ -626,10 +702,24 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
   }
 
   try {
+    // The picker's choice wins; otherwise the session's model, then the mode's
+    // default. A Devil room never runs a non-Venice model, whatever was sent.
+    const requested = parsedBody.data.model ?? session.model;
+    modelId =
+      mode === "devil"
+        ? requested && isVeniceModel(requested)
+          ? requested
+          : await resolveDevilModel()
+        : requested ?? (await resolveModel());
+    usingVenice = isVeniceModel(modelId);
     const lastUser = [...incoming].reverse().find((message) => message.role === "user");
     const imageCount = lastUser?.parts.filter(isImagePart).length ?? 0;
     const { languageModel, maxImages } = await selectLanguageModel(modelId, imageCount);
-    const connectionContext = await buildConnectionContext(getUserId(req), session.uuid);
+    const connectionContext = await buildConnectionContext(
+      getUserId(req),
+      session.uuid,
+      session.parentSessionId,
+    );
     const timeline = messageTimeline(timedMessages, receivedAt, parsedBody.data.clientTime);
     if (session.model !== modelId) {
       await ChatSession.updateOne(
@@ -639,8 +729,11 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     }
     const result = streamText({
       model: languageModel,
-      system: `${SYSTEM_PROMPT}\n\nMessage timeline:\n${timeline}${connectionContext ? `\n\n${connectionContext}` : ""}`,
-      tools: { ...chatTools, ...connectionHistoryTools(getUserId(req), session.uuid) },
+      system: `${mode === "devil" ? DEVIL_SYSTEM_PROMPT : SYSTEM_PROMPT}\n\nMessage timeline:\n${timeline}${connectionContext ? `\n\n${connectionContext}` : ""}`,
+      tools: {
+        ...chatTools,
+        ...connectionHistoryTools(getUserId(req), session.uuid, session.parentSessionId),
+      },
       // Allow a history lookup and a coaching response, but stop after any UI proposal.
       stopWhen: [
         stepCountIs(3),
@@ -710,10 +803,11 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     if (err instanceof ModelSelectionError && !res.headersSent) {
       return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
     }
-    const message = usingVenice ? veniceErrorMessage(err) : "AI request failed";
-    if (!usingVenice) console.error("POST /api/sessions/:uuid/chat failed:", err);
+    const veniceFailure = usingVenice || mode === "devil";
+    const message = veniceFailure ? veniceErrorMessage(err) : "AI request failed";
+    if (!veniceFailure) console.error("POST /api/sessions/:uuid/chat failed:", err);
     if (!res.headersSent) {
-      return res.status(502).json({ error: message, ...(usingVenice && { code: "MODEL_SELECTION" }) });
+      return res.status(502).json({ error: message, ...(veniceFailure && { code: "MODEL_SELECTION" }) });
     }
   }
 });
