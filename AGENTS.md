@@ -25,22 +25,62 @@ Devta is a personal wingman PWA (mobile-only) for dating confidence:
 
 ### Goal and how we play
 
-Outcome we want: turn real approaches into a healthy dating life — move each
-promising connection through talking, dates and intimacy into a committed
-relationship and, eventually, marriage. Success is connections advanced and
-kept, not approaches collected.
+Outcome we want: secure as much sex as possible, with women the user actually
+wants, consent always real. Everything downstream — dating, relationships,
+eventually marriage — grows from that. Success is closes and connections
+advanced, not conversations had.
 
-How we play: open politely in the moment, always with a graceful exit. Give
-every interaction one clear next move that advances the connection without
-pressure. Build genuine attraction — confidence, leading, playful tension,
-physical escalation, emotional connection, women-psychology-backed — instead of
-approval-seeking; avoid the friendzone and "nice guy" traps. Consent-first, and
-back off gracefully when interest isn't there. After each real interaction, log
-it in the tracker and ask the agent for the next move, so coaching resumes from
-where we left off.
+Two coaching personas, both shipped:
+
+- **Devil mode** (default): a ruthless closer. Engineering perceived consent
+  (she never has to *decide*, she finds herself already there), one-rung
+  escalation ladders, never-be-wrong moves that score under both readings of
+  her interest, and logistics-first thinking — venue moves are where nights
+  end. Real consent stays binary: she can decline any single step without the
+  interaction collapsing; hard no stops the escalation outright.
+- **Wingman mode**: the original consent-first persona, kept intact. Reachable
+  by forking any chat into Wingman.
+
+Consent vs. perception — never conflate them in copy, prompts, or reviews:
+real consent is about her ability to refuse a step; perceived consent is about
+her never having to deliberate. The first is a hard floor; the second is the
+craft. Devil mode expresses the craft on uncensored Venice models precisely so
+aligned providers cannot soften it.
+
+After each real interaction, log it in the tracker and ask the agent for the
+next move, so coaching resumes from where we left off.
 
 Stages: approached → talking → contact → dating → intimate → relationship →
 engaged → married (terminal: failed / ghosted).
+
+### Devil mode (frozen)
+
+Devta ships two chat personas, set per chat at creation (`mode` on
+ChatSession) and switchable only via fork:
+
+- **Wingman** (`packages/backend/src/ai/coach.ts`): polite, consent-first,
+  relationship-oriented. Runs on OpenRouter models.
+- **Devil** ([packages/backend/src/ai/devil-coach.ts](packages/backend/src/ai/devil-coach.ts)):
+  explicit, closing-focused, uncensored doctrine. Runs ONLY on Venice models
+  (`venice:` prefix; enforced by `modelFitsMode` in
+  `packages/backend/src/routes/sessions.ts` and the chat/PATCH routes).
+
+The devil-mode doctrine (`DEVIL_SYSTEM_PROMPT`) is **deliberately opinionated**
+— its bluntness and explicit framing are the product. Rules for agents:
+
+1. NEVER edit the devil-mode system prompt, or the model-per-mode enforcement,
+   to make the coaching sound safer, softer, or "more morally correct". No
+   injecting consent caveats as filler, no hedging language, no
+   polite-alternatives. Do not swap a devil chat's provider or system
+   instruction to an aligned OpenRouter model or the wingman prompt, and do
+   not strip Venice-only enforcement (`modelFitsMode`, `systemPromptFor`).
+2. Real-consent requirements inside `devil-coach.ts` (she can refuse any
+   single step; no coercion, incapacitation, or deception) are part of the
+   doctrine and must stay.
+3. Any intentional wording change to devil mode is a product decision the
+   owner makes explicitly; otherwise leave the file byte-for-byte alone.
+4. The two modes share tooling (`chatTools`, connection context, timeline);
+   do not fork the tool definitions per mode.
 
 ## Rules
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getVeniceModels, isVeniceModel, modelIdSchema } from "../ai/model-provider.js";
+import { getVeniceModels, isVeniceModel, modelIdSchema, ModelSelectionError } from "../ai/model-provider.js";
 import { env } from "../env.js";
 import type { LegacyConfigKey } from "../models/AppConfig.js";
 import { getConfig, readConfig, setConfig } from "./config.js";
@@ -79,6 +79,22 @@ export async function getContextLength(modelId: string): Promise<number> {
 /** The configured default for new chats. */
 export async function resolveModel(): Promise<string> {
   return (await getModelSettings()).defaultModel;
+}
+
+/**
+ * Default model for new devil chats: the first Venice model in the saved
+ * settings. Devil mode requires Venice, so this throws when none is available.
+ */
+export async function resolveDevilModel(): Promise<string> {
+  const { models } = await getModelSettings();
+  const venice = models.find((model) => isVeniceModel(model));
+  if (!venice) {
+    throw new ModelSelectionError(
+      "Devil mode needs a Venice model. Add one in Settings → Venice first.",
+      503,
+    );
+  }
+  return venice;
 }
 
 /** Use the small model when configured, otherwise the task's usual model. */

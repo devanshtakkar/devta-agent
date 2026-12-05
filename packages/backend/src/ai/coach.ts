@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { CONNECTION_STAGES } from "../models/Connection.js";
+import { DEVIL_SYSTEM_PROMPT } from "./devil-coach.js";
 
 export const SYSTEM_PROMPT = `You are Devta, a respectful, consent-first dating wingman whose end goal is to help the user build genuine, consensual relationships that can grow into something serious and, eventually, marriage.
 
@@ -131,6 +132,11 @@ export const proposeConnection = tool({
 });
 
 export const chatTools = { proposeApproaches, proposeBranches, proposeConnection };
+
+/** Devil mode replaces the whole persona; tools and history shaping are shared. */
+export function systemPromptFor(mode: string | undefined | null): string {
+  return mode === "devil" ? DEVIL_SYSTEM_PROMPT : SYSTEM_PROMPT;
+}
 
 export type StarterOutput = z.infer<typeof starterSchema>;
 export type BranchesOutput = z.infer<typeof branchesSchema>;

@@ -10,6 +10,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   EllipsisVerticalIcon,
+  FlameKindlingIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
   SettingsIcon,
@@ -459,6 +460,16 @@ export function SessionDrawer({
                                   <span className="truncate text-[15px] font-medium">
                                     {s.title}
                                   </span>
+                                  {s.mode !== "wingman" && (
+                                    <Badge
+                                      variant="secondary"
+                                      className="shrink-0 gap-1 px-1.5"
+                                      aria-label="Devil mode chat"
+                                    >
+                                      <FlameKindlingIcon className="size-3" />
+                                      Devil
+                                    </Badge>
+                                  )}
                                   {s.connectionName && (
                                     <Badge
                                       variant="secondary"

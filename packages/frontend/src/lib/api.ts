@@ -265,6 +265,8 @@ export interface SessionListItem {
   uuid: string;
   title: string;
   parentSessionId?: string | null;
+  /** Coaching persona; chats made before devil mode default to wingman. */
+  mode?: "wingman" | "devil";
   connectionName?: string | null;
   model?: string | null;
   updatedAt: string;
@@ -285,6 +287,8 @@ export interface ChatSessionDetail {
   uuid: string;
   title: string;
   parentSessionId?: string | null;
+  /** Coaching persona; chats made before devil mode default to wingman. */
+  mode?: "wingman" | "devil";
   model?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -393,10 +397,10 @@ export function createSession() {
   return apiFetch<SessionListItem>("/api/sessions", { method: "POST" });
 }
 
-export function forkSession(uuid: string, messageId: string) {
+export function forkSession(uuid: string, messageId: string, mode?: "wingman" | "devil") {
   return apiFetch<ChatSessionDetail>(`/api/sessions/${uuid}/fork`, {
     method: "POST",
-    body: JSON.stringify({ messageId }),
+    body: JSON.stringify(mode ? { messageId, mode } : { messageId }),
   });
 }
 
