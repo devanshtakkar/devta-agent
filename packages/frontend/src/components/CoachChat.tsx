@@ -4,9 +4,12 @@ import { useChat } from "@ai-sdk/react";
 import { cn } from "cn";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Menu } from "@base-ui/react/menu";
 import {
   ChevronRightIcon,
   CpuIcon,
+  FeatherIcon,
+  FlameKindlingIcon,
   GitForkIcon,
   HeartIcon,
   RotateCcwIcon,
@@ -243,6 +246,7 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     staleTime: 10_000,
   });
   const session = detailQuery.data;
+  const sessionMode: "wingman" | "devil" = session?.mode === "wingman" ? "wingman" : "devil";
   // Older forks may still be awaiting lineage recovery in Recents.
   const canPromoteSession = Boolean(
     session?.parentSessionId ||
@@ -286,8 +290,8 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
   const creating = createMutation.isPending;
 
   const forkMutation = useMutation({
-    mutationFn: ({ uuid, messageId }: { uuid: string; messageId: string }) =>
-      forkSession(uuid, messageId),
+    mutationFn: ({ uuid, messageId, mode }: { uuid: string; messageId: string; mode?: "wingman" | "devil" }) =>
+      forkSession(uuid, messageId, mode),
     onSuccess: (fork) => {
       queryClient.setQueryData(sessionsKeys.detail(fork.uuid), fork);
       void queryClient.invalidateQueries({ queryKey: sessionsKeys.list });
@@ -468,10 +472,10 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
     );
   }
 
-  function forkFromAnswer(messageId: string) {
+  function forkInto(messageId: string, mode?: "wingman" | "devil") {
     if (!sessionId || busy || forkMutation.isPending) return;
     forkMutation.mutate(
-      { uuid: sessionId, messageId },
+      { uuid: sessionId, messageId, mode },
       {
         onSuccess: (fork) => {
           void navigate({ to: "/s/$sessionId", params: { sessionId: fork.uuid } });
@@ -508,13 +512,15 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                 <Empty>
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
-                      <SparklesIcon />
+                      {sessionMode === "devil" ? <FlameKindlingIcon /> : <SparklesIcon />}
                     </EmptyMedia>
-                    <EmptyTitle>Your wingman is here</EmptyTitle>
+                    <EmptyTitle>
+                      {sessionMode === "devil" ? "Devil mode" : "Your wingman is here"}
+                    </EmptyTitle>
                     <EmptyDescription>
-                      Tell me the scene or ask anything about the moment. Attach a
-                      screenshot of your chat to get help with the next text, or tap +
-                      for ready-to-use approach options.
+                      {sessionMode === "devil"
+                        ? "Devil mode plays to close. Tell the scene, get the exact move — line first, then why. Fork any answer back to wingman anytime."
+                        : "Tell me the scene or ask anything about the moment. Attach a screenshot of your chat to get help with the next text, or tap + for ready-to-use approach options."}
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
@@ -558,18 +564,73 @@ export function CoachChat({ sessionId }: { sessionId: string | null }) {
                                 </span>
                               )}
                               {canFork && (
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  className="ml-auto"
-                                  aria-label={isForking ? "Forking chat" : "Fork chat"}
-                                  title="Fork chat"
-                                  disabled={busy || forkMutation.isPending}
-                                  onClick={() => forkFromAnswer(m.id)}
-                                >
-                                  {isForking ? <Spinner aria-hidden="true" /> : <GitForkIcon />}
-                                </Button>
+                                <Menu.Root>
+                                  <Menu.Trigger
+                                    render={
+                                      <Button
+                                        type="button"
+                                        size="icon-xs"
+                                        variant="ghost"
+                                        className="ml-auto"
+                                        aria-label={isForking ? "Forking chat" : "Fork chat"}
+                                        title="Fork chat"
+                                        disabled={busy || forkMutation.isPending}
+                                      />
+                                    }
+                                  >
+                                    {isForking ? <Spinner aria-hidden="true" /> : <GitForkIcon />}
+                                  </Menu.Trigger>
+                                  <Menu.Portal>
+                                    <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+                                      <Menu.Popup
+                                        className={cn(
+                                          "min-w-52 rounded-2xl border border-popover bg-popover p-1 text-popover-foreground shadow-lg outline-none",
+                                          "transition-[transform,opacity] duration-150 ease-out",
+                                          "data-starting-style:scale-95 data-starting-style:opacity-0",
+                                          "data-ending-style:scale-95 data-ending-style:opacity-0",
+                                        )}
+                                      >
+                                        <div className="text-muted-foreground px-3 pt-2 pb-1 text-xs">
+                                          Fork this chat as
+                                        </div>
+                                        <Menu.Item
+                                          onClick={() => forkInto(m.id, "wingman")}
+                                          className={cn(
+                                            "flex cursor-default items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none select-none",
+                                            "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+                                            "data-disabled:pointer-events-none data-disabled:opacity-50",
+                                            sessionMode === "wingman" && "text-primary",
+                                          )}
+                                        >
+                                          <FeatherIcon className="size-4" />
+                                          <span className="flex flex-1 flex-col">
+                                            Wingman
+                                            <span className="text-muted-foreground text-xs">
+                                              Classic polite wingman
+                                            </span>
+                                          </span>
+                                        </Menu.Item>
+                                        <Menu.Item
+                                          onClick={() => forkInto(m.id, "devil")}
+                                          className={cn(
+                                            "flex cursor-default items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none select-none",
+                                            "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+                                            "data-disabled:pointer-events-none data-disabled:opacity-50",
+                                            sessionMode === "devil" && "text-primary",
+                                          )}
+                                        >
+                                          <FlameKindlingIcon className="size-4" />
+                                          <span className="flex flex-1 flex-col">
+                                            Devil
+                                            <span className="text-muted-foreground text-xs">
+                                              Ruthless closer (Venice)
+                                            </span>
+                                          </span>
+                                        </Menu.Item>
+                                      </Menu.Popup>
+                                    </Menu.Positioner>
+                                  </Menu.Portal>
+                                </Menu.Root>
                               )}
                             </MessageFooter>
                           )}

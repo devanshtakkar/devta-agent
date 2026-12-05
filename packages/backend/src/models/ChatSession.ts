@@ -28,6 +28,12 @@ const chatSessionSchema = new Schema(
     title: { type: String, required: true, default: "New chat" },
     parentSessionId: { type: String },
     model: { type: String },
+    /**
+     * Coaching persona; fixed for the chat's lifetime. "devil" runs the frozen
+     * uncensored doctrine (DEVIL_SYSTEM_PROMPT) on Venice models; "wingman"
+     * runs the consent-first SYSTEM_PROMPT on OpenRouter.
+     */
+    mode: { type: String, enum: ["wingman", "devil"], default: "devil" },
     messages: { type: [messageSubSchema], default: [] },
     usage: { type: usageSubSchema, default: undefined },
   },

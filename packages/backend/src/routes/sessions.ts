@@ -21,8 +21,9 @@ import {
   getContextLength,
   resolveModel,
   resolveSmallModel,
+  resolveDevilModel,
 } from "../services/model-info.js";
-import { SYSTEM_PROMPT, chatTools } from "../ai/coach.js";
+import { chatTools, systemPromptFor } from "../ai/coach.js";
 import {
   buildConnectionContext,
   connectionHistoryTools,
@@ -65,7 +66,11 @@ const chatBodySchema = z.object({
   clientTime: messageTimeSchema.optional().catch(undefined),
 });
 
-const forkBodySchema = z.object({ messageId: z.string().trim().min(1) });
+const forkBodySchema = z.object({
+  messageId: z.string().trim().min(1),
+  /** Persona for the fork; defaults to the source chat's mode. */
+  mode: z.enum(["wingman", "devil"]).optional(),
+});
 
 const titleSchema = z.object({
   title: z.string().describe("Short chat title, 5 words max, no quotes or emoji."),
@@ -148,10 +153,13 @@ interface TokenUsage {
   totalTokens?: number;
 }
 
+type SessionMode = "wingman" | "devil";
+
 interface SessionSnapshot {
   uuid: string;
   title: string;
   parentSessionId?: string | null;
+  mode?: SessionMode;
   model?: string | null;
   messages: StoredMessage[];
   createdAt: Date;
@@ -264,6 +272,16 @@ function forkTitle(title: string): string {
   return `Fork: ${title}`.slice(0, 80).trimEnd();
 }
 
+/**
+ * Devil chats speak through uncensored Venice models; wingman chats through
+ * OpenRouter. One check keeps an aligned provider from answering a devil chat
+ * (or vice versa) after a model switch or a fork.
+ */
+function modelFitsMode(model: string | null | undefined, mode: SessionMode): boolean {
+  if (!model) return false;
+  return mode === "devil" ? isVeniceModel(model) : !isVeniceModel(model);
+}
+
 /** Recover old forks only when the generated title and copied turns agree. */
 function recoverForkParents(docs: SessionSnapshot[]) {
   const recovered = new Map<string, string>();
@@ -298,6 +316,7 @@ function toListItem(doc: SessionSnapshot) {
     uuid: doc.uuid,
     title: doc.title,
     parentSessionId: doc.parentSessionId ?? null,
+    mode: doc.mode ?? "wingman",
     updatedAt: iso(doc.updatedAt),
     createdAt: iso(doc.createdAt),
     messageCount: messages.length,
@@ -310,6 +329,7 @@ function toSessionDetail(doc: SessionSnapshot) {
     uuid: doc.uuid,
     title: doc.title,
     parentSessionId: doc.parentSessionId,
+    mode: doc.mode ?? "wingman",
     model: doc.model ?? null,
     createdAt: iso(doc.createdAt),
     updatedAt: iso(doc.updatedAt),
@@ -397,26 +417,39 @@ async function persistUsage(
   }
 }
 
-router.post("/", requireAuth, async (req: Request, res: Response) => {
-  const userId = getUserId(req);
-  const doc = await ChatSession.create({
-    uuid: randomUUID(),
-    userId,
-    title: "New chat",
-    parentSessionId: null,
-    model: await resolveModel(),
-    messages: [],
-  });
-  return res.status(201).json({
-    uuid: doc.uuid,
-    title: doc.title,
-    parentSessionId: null,
-    model: doc.model ?? null,
-    messageCount: 0,
-    preview: "",
-    createdAt: doc.createdAt.toISOString(),
-    updatedAt: doc.updatedAt.toISOString(),
-  });
+router.post("/", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = getUserId(req);
+    // New chats start in devil mode (product decision); wingman remains
+    // reachable via fork or an explicit `mode` in the body.
+    const mode = req.body?.mode === "wingman" ? "wingman" : "devil";
+    const model = mode === "devil" ? await resolveDevilModel() : await resolveModel();
+    const doc = await ChatSession.create({
+      uuid: randomUUID(),
+      userId,
+      title: "New chat",
+      parentSessionId: null,
+      mode,
+      model,
+      messages: [],
+    });
+    return res.status(201).json({
+      uuid: doc.uuid,
+      title: doc.title,
+      parentSessionId: null,
+      mode: doc.mode,
+      model: doc.model ?? null,
+      messageCount: 0,
+      preview: "",
+      createdAt: doc.createdAt.toISOString(),
+      updatedAt: doc.updatedAt.toISOString(),
+    });
+  } catch (err) {
+    if (err instanceof ModelSelectionError) {
+      return res.status(err.status).json({ error: err.message, code: "MODEL_SELECTION" });
+    }
+    return next(err);
+  }
 });
 
 router.get("/", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
@@ -515,12 +548,22 @@ router.post("/:uuid/fork", requireAuth, async (req: Request, res: Response, next
     );
     if (answerIndex === -1) return res.status(404).json({ error: "Agent answer not found" });
 
+    // A fork can carry the transcript into the other persona: the requested
+    // mode wins, otherwise the fork inherits the source chat's mode.
+    const mode = parsedBody.data.mode ?? source.mode ?? "wingman";
+    let model = source.model;
+    const sourceMode = source.mode ?? "wingman";
+    if (mode !== sourceMode || !modelFitsMode(model, mode)) {
+      model = mode === "devil" ? await resolveDevilModel() : await resolveModel();
+    }
+
     const fork = await ChatSession.create({
       uuid: randomUUID(),
       userId,
       title: forkTitle(source.title),
       parentSessionId: source.uuid,
-      model: source.model,
+      mode,
+      model,
       messages: messages.slice(0, answerIndex + 1),
     });
     return res.status(201).json(toSessionDetail(fork.toObject()));
@@ -537,8 +580,24 @@ router.patch("/:uuid", requireAuth, async (req: Request, res: Response) => {
     return res.status(400).json({ error: "Invalid request", details: parsedBody.error.flatten() });
   }
   try {
+    // A model change must respect the chat's persona: devil chats only accept
+    // Venice models, wingman chats only OpenRouter ones.
     if (parsedBody.data.model !== undefined) {
       await selectLanguageModel(parsedBody.data.model);
+      const existing = await ChatSession.findOne(
+        { uuid: parsedParam.data.uuid, userId: getUserId(req) },
+        { mode: 1 },
+      ).lean<{ mode?: SessionMode } | null>();
+      const mode: SessionMode = existing?.mode === "wingman" ? "wingman" : "devil";
+      if (!modelFitsMode(parsedBody.data.model, mode)) {
+        return res.status(422).json({
+          error:
+            mode === "devil"
+              ? "Devil chats run on Venice models only."
+              : "Wingman chats run on OpenRouter models only.",
+          code: "MODEL_SELECTION",
+        });
+      }
     }
     const doc = await ChatSession.findOneAndUpdate(
       { uuid: parsedParam.data.uuid, userId: getUserId(req) },
@@ -611,9 +670,16 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
   const incoming = timedMessages as UIMessage[];
   const intent = parsedBody.data.intent;
   const isFirstUserMessage = (session.messages?.length ?? 0) === 0;
+  // The persona is the session's; the caller cannot override it per-request.
+  const sessionMode: SessionMode = session.mode === "wingman" ? "wingman" : "devil";
   // The picker's choice wins; otherwise the session's model, then the default.
-  const modelId =
-    parsedBody.data.model ?? session.model ?? (await resolveModel());
+  let modelId =
+    parsedBody.data.model ?? session.model ?? (sessionMode === "devil" ? await resolveDevilModel() : await resolveModel());
+  // Policy: devil chats run on Venice, wingman chats on OpenRouter. A request
+  // violating this redirects to the mode's default instead of erroring.
+  if (!modelFitsMode(modelId, sessionMode)) {
+    modelId = sessionMode === "devil" ? await resolveDevilModel() : await resolveModel();
+  }
   const usingVenice = isVeniceModel(modelId);
 
   const oversizedImage = incoming.some((m) =>
@@ -639,7 +705,7 @@ router.post("/:uuid/chat", requireAuth, async (req: Request, res: Response) => {
     }
     const result = streamText({
       model: languageModel,
-      system: `${SYSTEM_PROMPT}\n\nMessage timeline:\n${timeline}${connectionContext ? `\n\n${connectionContext}` : ""}`,
+      system: `${systemPromptFor(sessionMode)}\n\nMessage timeline:\n${timeline}${connectionContext ? `\n\n${connectionContext}` : ""}`,
       tools: { ...chatTools, ...connectionHistoryTools(getUserId(req), session.uuid) },
       // Allow a history lookup and a coaching response, but stop after any UI proposal.
       stopWhen: [
